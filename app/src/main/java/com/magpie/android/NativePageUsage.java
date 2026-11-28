@@ -105,14 +105,48 @@ final class NativePageUsage extends NativePage {
     @Override
     void load() {
         final String p = period;
-        MagpieApi.Result base = MagpieApi.usage(host, p);
-        if (!base.ok()) {
+        final String cacheKey = "us:" + p + ":" + providerFilter + ":" + modelFilter;
+
+        // 1) 先读缓存（usage + 第一页请求合并），立刻画上次的数
+        JSONObject cachedU = null;
+        JSONObject cachedR = null;
+        try {
+            String c = UsageCache.get(host, cacheKey);
+            if (c != null) {
+                JSONObject merged = new JSONObject(c);
+                cachedU = merged.optJSONObject("u");
+                cachedR = merged.optJSONObject("r");
+            }
+        } catch (Exception ignored) {
+        }
+        final boolean hasCache = cachedU != null;
+        // 只在首次进入(还没内容)才先渲缓存，刷新时只用最新数据做一次保位重建
+        if (hasCache && !painted) {
+            final JSONObject cu = cachedU;
+            final JSONObject cr = cachedR;
+            final java.util.List<String> cpv = new java.util.ArrayList<>();
+            final java.util.List<String> cmv = new java.util.ArrayList<>();
+            UsageFilterView.collectCandidates(cu, cpv, cmv);
             host.post(() -> {
                 period = p;
-                body = null;
-                ensureSkeleton();
-                body.removeAllViews();
-                failed(base.why());
+                renderAll(cu, cr, null, cpv, cmv, true);
+            });
+        }
+
+        // 2) 网络拉最新
+        MagpieApi.Result base = MagpieApi.usage(host, p);
+        if (!base.ok()) {
+            final String why = base.why();
+            host.post(() -> {
+                if (hasCache) {
+                    host.toastPublic("网络失败，显示的是上次缓存");
+                } else {
+                    period = p;
+                    body = null;
+                    ensureSkeleton();
+                    body.removeAllViews();
+                    failed(why);
+                }
                 done();
             });
             return;
@@ -127,12 +161,17 @@ final class NativePageUsage extends NativePage {
         if (filtered) {
             MagpieApi.Result f = MagpieApi.usageFiltered(host, p, providerFilter, modelFilter);
             if (!f.ok()) {
+                final String why = f.why();
                 host.post(() -> {
-                    period = p;
-                    body = null;
-                    ensureSkeleton();
-                    body.removeAllViews();
-                    failed(f.why());
+                    if (hasCache) {
+                        host.toastPublic("网络失败，显示的是上次缓存");
+                    } else {
+                        period = p;
+                        body = null;
+                        ensureSkeleton();
+                        body.removeAllViews();
+                        failed(why);
+                    }
                     done();
                 });
                 return;
@@ -144,16 +183,21 @@ final class NativePageUsage extends NativePage {
         MagpieApi.Result req = MagpieApi.requests(host, p, 5);
         final JSONObject r = req.ok() ? req.json() : null;
         final String reqWhy = req.ok() ? null : req.why();
+
+        // 成功：写回缓存（usage + 第一页请求合并）
+        try {
+            JSONObject merged = new JSONObject();
+            merged.put("u", u);
+            if (r != null) {
+                merged.put("r", r);
+            }
+            UsageCache.put(host, cacheKey, merged.toString());
+        } catch (Exception ignored) {
+        }
+
         host.post(() -> {
             period = p;
-            providerOptions.clear();
-            providerOptions.addAll(pv);
-            modelOptions.clear();
-            modelOptions.addAll(mv);
-            body = null;
-            ensureSkeleton();
-            body.removeAllViews();
-            render(u, r, reqWhy);
+            renderAll(u, r, reqWhy, pv, mv, false);
             done();
         });
     }
@@ -171,6 +215,26 @@ final class NativePageUsage extends NativePage {
     // ------------------------------------------------------------------
     // 渲染
     // ------------------------------------------------------------------
+
+    /** 统一渲染：缓存(true)时顶部加「缓存 · 更新中…」灰字提示。 */
+    private void renderAll(JSONObject usage, JSONObject req, String reqWhy,
+                           java.util.List<String> pv, java.util.List<String> mv, boolean fromCache) {
+        rebuildKeepingScroll(() -> {
+        providerOptions.clear();
+        providerOptions.addAll(pv);
+        modelOptions.clear();
+        modelOptions.addAll(mv);
+        body = null;
+        ensureSkeleton();
+        body.removeAllViews();
+        if (fromCache) {
+            TextView hint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
+            hint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(2));
+            body.addView(hint);
+        }
+        render(usage, req, reqWhy);
+            });
+    }
 
     private void render(JSONObject usage, JSONObject req, String reqWhy) {
         body.addView(summaryCard(usage));

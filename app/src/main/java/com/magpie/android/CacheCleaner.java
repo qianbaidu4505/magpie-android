@@ -76,12 +76,16 @@ final class CacheCleaner {
         if (last != 0 && now - last < days * 86_400_000L) {
             return -1;
         }
-        List<Target> ts = targets(ctx);
+        List<Target> ts = targets(ctx, -1);
         // 双保险：bun 当前版本读不到时，绝不自动删任何 bun 目录。
         String bunCurrent = readBunCurrent(new File(cacheRoot(ctx), "bun"));
         int n = 0;
         long freed = 0;
         for (Target t : ts) {
+            // 定时清理只清 kind=0 的可再生项，绝不自动动 usage/脱敏历史
+            if (t.kind != 0) {
+                continue;
+            }
             // 只清可再生类：自动清理不碰生成的图/视频和识图缓存（损失不可逆）
             if (t.label.startsWith("生成图") || t.label.startsWith("识图缓存")) {
                 continue;
@@ -113,16 +117,26 @@ final class CacheCleaner {
         final File path;
         /** 是否「整目录删」，false 表示删单个文件。 */
         final boolean dir;
+        /** 0=整删（原逻辑）；1=用量流水按天裁剪；2=脱敏日文件按天清理。 */
+        final int kind;
+        /** kind 1/2 用：保留最近多少天（0=全部，不清理）。 */
+        final int keepDays;
         /** 算出来之前是 -1。 */
         long size = -1;
         /** 勾选状态（UI 用，默认全选）。 */
         boolean selected = true;
 
         Target(String label, String note, File path, boolean dir) {
+            this(label, note, path, dir, 0, 0);
+        }
+
+        Target(String label, String note, File path, boolean dir, int kind, int keepDays) {
             this.label = label;
             this.note = note;
             this.path = path;
             this.dir = dir;
+            this.kind = kind;
+            this.keepDays = keepDays;
         }
     }
 
@@ -134,7 +148,7 @@ final class CacheCleaner {
     /**
      * 列出所有可清理项。每次都重新扫，因为 Bun 版本号会变。
      */
-    private static List<Target> targets(Context ctx) {
+    private static List<Target> targets(Context ctx, int keepDays) {
         File root = cacheRoot(ctx);
         List<Target> out = new ArrayList<>();
 
@@ -247,6 +261,21 @@ final class CacheCleaner {
             }
         }
 
+        // 9. 按时间清理：用量流水 / 脱敏日文件（keepDays<0 表示不参与，如定时清理）
+        if (keepDays > 0) {
+            File usageFile = new File(GatewayService.dataDir(ctx), "usage.jsonl");
+            if (usageFile.isFile()) {
+                out.add(new Target("用量记录",
+                        "请求流水 · 保留最近 " + keepDays + " 天，更早的移入备份",
+                        usageFile, false, 1, keepDays));
+            }
+            File maskingDir = new File(GatewayService.dataDir(ctx), "masking");
+            if (maskingDir.isDirectory()) {
+                out.add(new Target("脱敏记录", "脱敏记录 · 保留最近 " + keepDays + " 天",
+                        maskingDir, true, 2, keepDays));
+            }
+        }
+
         return out;
     }
 
@@ -354,6 +383,8 @@ final class CacheCleaner {
 
         // ---- 标题 ----
         root.addView(ui.text("缓存清理", 17, M3.ON_SURFACE, true));
+        final int[] keepDays = {7};
+        final Runnable[] loadRef = new Runnable[1];
 
         root.addView(ui.banner(R.drawable.ic_trash_2,
                 "magpie 的缓存从不自动清理，实测能长到 350 MB 以上。"
@@ -370,6 +401,47 @@ final class CacheCleaner {
         refresh.setPadding(ui.dp(18), ui.dp(9), ui.dp(18), ui.dp(9));
         refresh.setLayoutParams(ui.matchWrap(8));
         root.addView(refresh);
+
+        // ---- 保留最近（按时间清理用）----
+        root.addView(ui.groupTitle(R.drawable.ic_clock, "保留最近"));
+        final int[] keepVals = {1, 3, 7, 30, 0};
+        final String[] keepLabels = {"1 天", "3 天", "7 天", "30 天", "全部"};
+        final List<TextView> keepBtns = new ArrayList<>();
+        final Runnable[] paintKeep = new Runnable[1];
+        paintKeep[0] = () -> {
+            for (int i = 0; i < keepBtns.size(); i++) {
+                boolean on = keepVals[i] == keepDays[0];
+                TextView b = keepBtns.get(i);
+                b.setTextColor(ui.col(on ? M3.ON_PRIMARY : M3.ON_SURFACE_VARIANT));
+                b.setBackground(on ? ui.round(ui.col(M3.PRIMARY), 999)
+                        : ui.roundStroke(android.graphics.Color.TRANSPARENT, 999,
+                        ui.col(M3.OUTLINE), 1f));
+            }
+        };
+        LinearLayout keepRow = ui.row();
+        for (int i = 0; i < keepVals.length; i++) {
+            final int v = keepVals[i];
+            TextView b = ui.text(keepLabels[i], 12, M3.ON_SURFACE_VARIANT, true);
+            b.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(6));
+            b.setOnClickListener(x -> {
+                keepDays[0] = v;
+                paintKeep[0].run();
+                if (loadRef[0] != null) {
+                    loadRef[0].run();
+                }
+            });
+            LinearLayout.LayoutParams lp = ui.wrap();
+            lp.rightMargin = ui.dp(6);
+            keepRow.addView(b, lp);
+            keepBtns.add(b);
+        }
+        paintKeep[0].run();
+        root.addView(keepRow, ui.matchWrap(10));
+        TextView keepHint = ui.text("用量/脱敏记录只保留最近所选天数，更早的移入 Download 备份；「全部」则不清这两类。",
+                11, M3.ON_SURFACE_VARIANT, false);
+        keepHint.setLineSpacing(ui.dp(2), 1f);
+        keepHint.setLayoutParams(ui.matchWrap(8));
+        root.addView(keepHint);
 
         // ---- 二、可清理项 ----
         root.addView(ui.groupTitle(R.drawable.ic_trash_2, "可清理项"));
@@ -467,7 +539,6 @@ final class CacheCleaner {
 
         // ---- 行为 ----
         final List<Target> liveTargets = new ArrayList<>();
-        final Runnable[] loadRef = new Runnable[1];
         loadRef[0] = () -> {
             statusBox.removeAllViews();
             listBox.removeAllViews();
@@ -476,10 +547,10 @@ final class CacheCleaner {
             new Thread(() -> {
                 File cacheDir = cacheRoot(act);
                 long total = sizeOf(cacheDir);
-                List<Target> ts = targets(act);
+                List<Target> ts = targets(act, keepDays[0]);
                 long junk = 0;
                 for (Target t : ts) {
-                    t.size = sizeOf(t.path);
+                    t.size = (t.kind == 0) ? sizeOf(t.path) : cleanableSize(t);
                     junk += t.size;
                 }
                 Collections.sort(ts, (a, b) -> Long.compare(b.size, a.size));
@@ -537,33 +608,111 @@ final class CacheCleaner {
                                      final AlertDialog parent, final Runnable after,
                                      final List<Target> picked) {
         long willFree = 0;
-        int n = 0;
+        boolean hasKind1 = false;
+        boolean hasTime = false;
+        int timeDays = 0;
         for (Target t : picked) {
             willFree += t.size;
-            n++;
+            if (t.kind == 1) {
+                hasKind1 = true;
+            }
+            if (t.kind != 0) {
+                hasTime = true;
+                timeDays = Math.max(timeDays, t.keepDays);
+            }
         }
+        final boolean fk1 = hasKind1;
+        final int ftimeDays = timeDays;
+        StringBuilder msg = new StringBuilder();
+        msg.append("清掉勾选的 ").append(picked.size()).append(" 项（约 ")
+                .append(human(willFree)).append("）？\n\n");
+        if (hasTime) {
+            msg.append("用量/脱敏记录只保留最近 ").append(ftimeDays)
+                    .append(" 天，更早的移入 Download 备份；清理用量会重启网关。\n\n");
+        } else {
+            msg.append("这些都是可再生数据。配置、日志、使用记录不受影响。\n\n");
+        }
+        msg.append("确认清理？");
+
         AlertDialog c = new AlertDialog.Builder(act)
                 .setTitle("清理缓存")
-                .setMessage("清掉勾选的 " + n + " 项（约 " + human(willFree) + "）？\n\n"
-                        + "这些都是可再生数据。配置、日志、使用记录不受影响。")
+                .setMessage(msg.toString())
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清理", (d, w) -> {
                     new Thread(() -> {
                         long freed = 0;
                         int m = 0;
+                        boolean backupFailed = false;
+                        // 需要动 usage.jsonl：先停网关并等进程退出（最多约 8s）
+                        if (fk1) {
+                            try {
+                                GatewayService.stop(act);
+                                for (int i = 0; i < 40; i++) {
+                                    if (!GatewayService.isAlive()) {
+                                        break;
+                                    }
+                                    try {
+                                        Thread.sleep(200);
+                                    } catch (InterruptedException ignored) {
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
                         for (Target t : picked) {
-                            long sz = sizeOf(t.path);
-                            delete(t.path);
-                            if (!t.path.exists()) {
-                                freed += sz;
+                            if (t.kind == 0) {
+                                long sz = sizeOf(t.path);
+                                delete(t.path);
+                                if (!t.path.exists()) {
+                                    freed += sz;
+                                    m++;
+                                }
+                            } else if (t.kind == 1) {
+                                long[] r = cleanUsage(act, t.keepDays);
+                                freed += r[0];
                                 m++;
+                                if (r[1] == 0) {
+                                    backupFailed = true;
+                                }
+                            } else if (t.kind == 2) {
+                                long[] r = cleanMasking(act, t.keepDays);
+                                freed += r[0];
+                                m++;
+                                if (r[1] == 0) {
+                                    backupFailed = true;
+                                }
+                            }
+                        }
+                        if (fk1) {
+                            try {
+                                File root = cacheRoot(act);
+                                delete(new File(root, "log-v1.bin"));
+                                delete(new File(root, "page-v1.json"));
+                            } catch (Throwable ignored) {
+                            }
+                            try {
+                                delete(new File(act.getCacheDir(), "page-cache"));
+                                delete(new File(act.getCacheDir(), "usage-cache"));
+                            } catch (Throwable ignored) {
+                            }
+                            try {
+                                GatewayService.restart(act);
+                            } catch (Throwable ignored) {
                             }
                         }
                         final long fFreed = freed;
                         final int fN = m;
+                        final boolean fBackupFailed = backupFailed;
+                        final boolean fHasKind1 = fk1;
                         act.runOnUiThread(() -> {
-                            android.widget.Toast.makeText(act,
-                                    "已清理 " + fN + " 项，释放 " + human(fFreed),
+                            String s = "已清理 " + fN + " 项，释放 " + human(fFreed);
+                            if (fBackupFailed) {
+                                s += "（备份失败，部分旧记录可能未备份）";
+                            }
+                            if (fHasKind1) {
+                                s += "；已重启网关";
+                            }
+                            android.widget.Toast.makeText(act, s,
                                     android.widget.Toast.LENGTH_LONG).show();
                             if (after != null) {
                                 after.run();
@@ -640,6 +789,195 @@ final class CacheCleaner {
         s.setPadding(0, ui.dp(2), 0, 0);
         box.addView(s);
         return box;
+    }
+
+    // ---- 按时间清理的辅助 ----
+
+    /** kind 1/2 的「将清理掉的字节数」。 */
+    private static long cleanableSize(Target t) {
+        try {
+            long cutoff = System.currentTimeMillis() - (long) t.keepDays * 86_400_000L;
+            if (t.kind == 1) {
+                if (!t.path.isFile()) {
+                    return 0;
+                }
+                String all = readAll(t.path);
+                long sum = 0;
+                for (String line : all.split("\n")) {
+                    if (line.isEmpty()) {
+                        continue;
+                    }
+                    long ts = parseLineTime(line);
+                    if (ts > 0 && ts < cutoff) {
+                        sum += line.getBytes("UTF-8").length + 1;
+                    }
+                }
+                return sum;
+            } else if (t.kind == 2) {
+                File[] fs = t.path.listFiles();
+                if (fs == null) {
+                    return 0;
+                }
+                long sum = 0;
+                for (File f : fs) {
+                    String n = f.getName();
+                    if (!n.matches("\\d{4}-\\d{2}-\\d{2}\\.jsonl")) {
+                        continue;
+                    }
+                    long day = parseDay(n);
+                    if (day > 0 && day < cutoff) {
+                        sum += f.length();
+                    }
+                }
+                return sum;
+            }
+        } catch (Exception ignored) {
+        }
+        return 0;
+    }
+
+    /** kind=1：裁剪 usage.jsonl 里早于 cutoff 的行，备份后原子写回。返回 {释放字节, 备份ok(1/0)}。 */
+    private static long[] cleanUsage(Activity act, int keepDays) {
+        long freed = 0;
+        boolean backupOk = true;
+        try {
+            File f = new File(GatewayService.dataDir(act), "usage.jsonl");
+            if (!f.isFile()) {
+                return new long[]{0, 1};
+            }
+            long cutoff = System.currentTimeMillis() - (long) keepDays * 86_400_000L;
+            String all = readAll(f);
+            StringBuilder keep = new StringBuilder();
+            StringBuilder removed = new StringBuilder();
+            for (String line : all.split("\n", -1)) {
+                if (line == null || line.isEmpty()) {
+                    continue;
+                }
+                long ts = parseLineTime(line);
+                if (ts > 0 && ts < cutoff) {
+                    removed.append(line).append('\n');
+                    freed += line.getBytes("UTF-8").length + 1;
+                } else {
+                    keep.append(line).append('\n');
+                }
+            }
+            if (removed.length() > 0) {
+                backupOk = backupToDownload("usage-archive", removed.toString());
+            }
+            File tmp = new File(f.getAbsolutePath() + ".tmp");
+            java.io.FileOutputStream o = new java.io.FileOutputStream(tmp);
+            try {
+                o.write(keep.toString().getBytes("UTF-8"));
+            } finally {
+                o.close();
+            }
+            if (!tmp.renameTo(f)) {
+                tmp.delete();
+            }
+        } catch (Exception e) {
+            backupOk = false;
+        }
+        return new long[]{freed, backupOk ? 1 : 0};
+    }
+
+    /** kind=2：把 masking/ 下早于 cutoff 的 YYYY-MM-DD.jsonl 移入备份（失败则删）。返回 {释放字节, 备份ok}。 */
+    private static long[] cleanMasking(Activity act, int keepDays) {
+        long freed = 0;
+        boolean backupOk = true;
+        try {
+            File dir = new File(GatewayService.dataDir(act), "masking");
+            File[] fs = dir.listFiles();
+            if (fs == null) {
+                return new long[]{0, 1};
+            }
+            long cutoff = System.currentTimeMillis() - (long) keepDays * 86_400_000L;
+            File bdir = new File("/sdcard/Download/magpie-backup");
+            for (File f : fs) {
+                if (!f.isFile()) {
+                    continue;
+                }
+                String n = f.getName();
+                if (!n.matches("\\d{4}-\\d{2}-\\d{2}\\.jsonl")) {
+                    continue;
+                }
+                long day = parseDay(n);
+                if (day <= 0 || day >= cutoff) {
+                    continue;
+                }
+                long len = f.length();
+                boolean moved = false;
+                try {
+                    if (!bdir.isDirectory()) {
+                        bdir.mkdirs();
+                    }
+                    moved = f.renameTo(new File(bdir, "masking-" + n));
+                } catch (Throwable ignored) {
+                }
+                if (!moved) {
+                    backupOk = false;
+                    f.delete();
+                }
+                if (!f.exists()) {
+                    freed += len;
+                }
+            }
+        } catch (Exception e) {
+            backupOk = false;
+        }
+        return new long[]{freed, backupOk ? 1 : 0};
+    }
+
+    /** 从 jsonl 一行里抠 "t":"ISO" 的时间，失败返回 0。 */
+    private static long parseLineTime(String line) {
+        int i = line.indexOf("\"t\"");
+        if (i < 0) {
+            return 0;
+        }
+        int c = line.indexOf(':', i);
+        if (c < 0) {
+            return 0;
+        }
+        int q1 = line.indexOf('"', c);
+        if (q1 < 0) {
+            return 0;
+        }
+        int q2 = line.indexOf('"', q1 + 1);
+        if (q2 < 0) {
+            return 0;
+        }
+        return NativeData.parseTime(line.substring(q1 + 1, q2));
+    }
+
+    /** 从文件名 YYYY-MM-DD.jsonl 解析当天 0 点的毫秒；失败 0。 */
+    private static long parseDay(String name) {
+        try {
+            java.time.LocalDate d = java.time.LocalDate.parse(name.substring(0, 10));
+            return d.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** 把一段文本写到 /sdcard/Download/magpie-backup/<prefix>-<时间>.jsonl，成功 true。 */
+    private static boolean backupToDownload(String prefix, String content) {
+        try {
+            File dir = new File("/sdcard/Download/magpie-backup");
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                return false;
+            }
+            String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                    .format(new java.util.Date());
+            File f = new File(dir, prefix + "-" + ts + ".jsonl");
+            java.io.FileOutputStream o = new java.io.FileOutputStream(f);
+            try {
+                o.write(content.getBytes("UTF-8"));
+            } finally {
+                o.close();
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static void styleDialog(Activity act, Ui ui, AlertDialog dlg) {

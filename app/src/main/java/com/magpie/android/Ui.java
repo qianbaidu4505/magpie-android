@@ -30,6 +30,27 @@ final class Ui {
 
     final Context ctx;
     final int[] c;
+
+    // ---- 视觉令牌（4pt 网格 / 字号阶梯 / 圆角），全站统一取值 ----
+    static final int GAP_4 = 4, GAP_8 = 8, GAP_12 = 12, GAP_16 = 16, GAP_20 = 20, GAP_24 = 24;
+    static final float SP_CAPTION = 11f, SP_BODY = 12.5f, SP_BODY_LG = 13f,
+            SP_TITLE = 15f, SP_SUBTITLE = 17f;
+    static final float R_PILL = 999f, R_CARD = 16f, R_CARD_LG = 20f,
+            R_CHIP = 12f, R_SMALL = 8f;
+
+    /** 间距令牌：spGap(8) = 8dp；pad(n)/gap(n) 同义，便于各页统一取值。 */
+    int spGap(int n) {
+        return dp(n);
+    }
+
+    int pad(int n) {
+        return dp(n);
+    }
+
+    int gap(int n) {
+        return dp(n);
+    }
+
     final float density;
     /**
      * 当前主题的风格参数：圆角、描边、阴影、字号、网格线全从这里取。
@@ -191,7 +212,7 @@ final class Ui {
         LinearLayout box = card();
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(14), dp(5), dp(14), dp(5));
+        lp.setMargins(dp(GAP_16), dp(6), dp(GAP_16), dp(6));
         box.setLayoutParams(lp);
         return box;
     }
@@ -310,15 +331,23 @@ final class Ui {
         row.setLayoutParams(lp);
         if (iconRes != 0) {
             row.addView(icon(iconRes, M3.PRIMARY, 15));
-            TextView t = text(s, 12.5f, M3.PRIMARY, true);
+            TextView t = text(s, SP_BODY_LG, M3.PRIMARY, true);
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             tlp.leftMargin = dp(6);
             row.addView(t, tlp);
         } else {
-            row.addView(text(s, 12.5f, M3.PRIMARY, true));
+            row.addView(text(s, SP_BODY_LG, M3.PRIMARY, true));
         }
         return row;
+    }
+
+    /** 纯文字区块标题：15sp 加粗 + 统一上/下间距，各页 section header 用它。 */
+    TextView sectionHeader(String s) {
+        TextView t = text(s, SP_TITLE, c[M3.ON_SURFACE], true);
+        t.setLayoutParams(matchWrap(0));
+        t.setPadding(0, dp(GAP_16), 0, dp(GAP_8));
+        return t;
     }
 
     /** 一张设置卡（自带内外边距，直接塞内容）。 */
@@ -454,13 +483,60 @@ final class Ui {
         v.setBackgroundColor(design ? 0x00000000 : c[M3.OUTLINE_VARIANT]);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
-        lp.topMargin = dp(10);
-        lp.bottomMargin = dp(10);
+        lp.topMargin = dp(GAP_8);
+        lp.bottomMargin = dp(GAP_8);
         v.setLayoutParams(lp);
         return v;
     }
 
     /** 顶栏那种小胶囊标签。 */
+    /** 统一动作胶囊：variant 0=主色实心 1=描边次操作 2=选中(主色) ; small 更小内边距/字号。 */
+    LinearLayout actionButton(int iconRes, String text, int variant) {
+        return actionButton(iconRes, text, variant, false);
+    }
+
+    LinearLayout actionButton(int iconRes, String text, int variant, boolean small) {
+        LinearLayout b = new LinearLayout(ctx);
+        b.setOrientation(LinearLayout.HORIZONTAL);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        int px = dp(small ? 10 : 13);
+        int py = dp(small ? 6 : 7);
+        b.setPadding(px, py, px, py);
+        GradientDrawable bg;
+        int fg;
+        if (variant == 0) {
+            bg = round(c[M3.SECONDARY_CONTAINER], 999);
+            fg = M3.ON_SECONDARY_CONTAINER;
+        } else if (variant == 2) {
+            bg = round(c[M3.PRIMARY], 999);
+            fg = M3.ON_PRIMARY;
+        } else {
+            bg = roundStroke(c[M3.SURFACE_CONTAINER_HIGH], 999, c[M3.OUTLINE_VARIANT], 1f);
+            fg = M3.ON_SURFACE;
+        }
+        clickable(b, bg);
+        if (iconRes != 0) {
+            android.widget.ImageView ic = icon(iconRes, fg, small ? 14 : 15);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            ilp.rightMargin = dp(5);
+            b.addView(ic, ilp);
+        }
+        TextView t = text(text, small ? 12f : 12.5f, fg, true);
+        t.setSingleLine(true);
+        b.addView(t);
+        return b;
+    }
+
+    /** 统一禁用/启用动作胶囊（禁用 0.5 透明）。 */
+    void setActionEnabled(android.view.View b, boolean enabled) {
+        if (b != null) {
+            b.setEnabled(enabled);
+            b.setAlpha(enabled ? 1f : 0.5f);
+        }
+    }
+
     TextView pill(String s, int bgRole, int fgRole) {
         // 加大加饱满：字号 13、内边距 16/8（爸爸 2026-11-23 统一胶囊样式）
         TextView t = text(s, 13, fgRole, true);

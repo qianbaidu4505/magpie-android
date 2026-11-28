@@ -152,6 +152,45 @@ final class NativePageMasking extends NativePage {
         // 本方法由 NativePage.refresh() 放到后台线程(bg)执行，这里不要再切
         // 一次 host.bg：否则内层 Runnable 抛异常不会被 refresh 的 catch 兜住，
         // loading 会永久卡 true、自动刷新失效。就在当前后台线程跑。
+        // 缓存优先：summary/records/state/privacy-model 有缓存就先画上次的
+        boolean mHasCache = false;
+        try {
+            MagpieApi.Result cSum = MagpieApi.cached(host, "/api/masking/summary?days=" + days);
+            if (cSum != null && cSum.json() != null && !painted) {
+                mHasCache = true;
+                final JSONObject cSumJson = cSum.json();
+                MagpieApi.Result cRec = MagpieApi.cached(host, recordsQuery(40));
+                final JSONObject cRecJson = cRec != null ? cRec.json() : null;
+                final JSONArray cRecs = cRecJson == null ? null
+                        : NativeData.arr(cRecJson, "records");
+                MagpieApi.Result cSt = MagpieApi.cached(host, "/api/state?last=1");
+                final JSONObject cS = cSt != null ? cSt.json() : null;
+                final JSONObject cSettings = cS == null ? null : cS.optJSONObject("settings");
+                MagpieApi.Result cPair = MagpieApi.cached(host, "/api/masking/records?limit=200");
+                if (cPair != null) {
+                    buildPairs(cPair);
+                }
+                final MagpieApi.Result cPm = MagpieApi.cached(host, "/api/privacy-model");
+                final boolean cOn = Prefs.maskMaster(host);
+                host.post(() -> {
+                    rebuildKeepingScroll(() -> {
+                        content.removeAllViews();
+                        TextView hint = ui.text("缓存 · 更新中…", 10.5f,
+                                M3.ON_SURFACE_VARIANT, false);
+                        hint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), 0);
+                        content.addView(hint);
+                        content.addView(summaryCard(cSumJson, cOn, null, cSettings));
+                        if (cPm != null) {
+                            content.addView(modelCard(cPm));
+                        }
+                        content.addView(recordsCard(cRecs, null));
+                    });
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+        final boolean maskingHasCache = mHasCache;
+
         MagpieApi.Result sum = MagpieApi.get(host,
                     "/api/masking/summary?days=" + days, 6000, 15000);
             MagpieApi.Result recs = MagpieApi.get(host,
@@ -164,6 +203,13 @@ final class NativePageMasking extends NativePage {
             MagpieApi.Result pm = MagpieApi.get(host, "/api/privacy-model", 6000, 15000);
             JSONObject sumJson = sum.ok() ? sum.json() : null;
             JSONObject recJson = recs.ok() ? recs.json() : null;
+            if (!sum.ok() && maskingHasCache) {
+                host.post(() -> {
+                    host.toastPublic("网络失败，显示的是上次缓存");
+                    done();
+                });
+                return;
+            }
             // 脱敏总开关的状态 = 壳自己的 maskMaster 闸（方案 B）。
             // 为什么不用上游 Wanted()（redact||redactPersonal||词>0）：关总闸时
             // 我们把子开关全写 false，但脱敏词可能还留在配置里（恢复要用），
@@ -298,10 +344,8 @@ final class NativePageMasking extends NativePage {
         // 开关行：on/off（对当前选中模型）
         final boolean fOn = on;
         final String fCurId = curId;
-        TextView toggle = ui.pill(fOn ? "关闭本地模型" : "开启本地模型",
-                fOn ? M3.SURFACE_CONTAINER_HIGH : M3.PRIMARY_CONTAINER,
-                fOn ? M3.ON_SURFACE : M3.ON_PRIMARY_CONTAINER);
-        toggle.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(10));
+        LinearLayout toggle = ui.actionButton(0, fOn ? "关闭本地模型" : "开启本地模型",
+                fOn ? 1 : 0);
         toggle.setLayoutParams(ui.matchWrap(10));
         toggle.setOnClickListener(v -> actModel(fOn ? "off" : "on", fCurId));
         body.addView(toggle);
@@ -1588,8 +1632,7 @@ final class NativePageMasking extends NativePage {
                 M3.ON_SURFACE_VARIANT, false);
         wt.addView(wh);
         wordsHead.addView(wt, ui.weight(1));
-        TextView add = ui.pill("添加", M3.SECONDARY_CONTAINER, M3.ON_SECONDARY_CONTAINER);
-        add.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(6));
+        LinearLayout add = ui.actionButton(0, "添加", 0, true);
         wordsHead.addView(add);
         rows.addView(wordsHead);
 
@@ -1715,10 +1758,7 @@ final class NativePageMasking extends NativePage {
         texts.addView(s);
         row.addView(texts, ui.weight(1));
 
-        TextView t = ui.pill(on ? "开" : "关",
-                on ? M3.TERTIARY_CONTAINER : M3.SURFACE_CONTAINER_HIGH,
-                on ? M3.ON_TERTIARY_CONTAINER : M3.ON_SURFACE);
-        t.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
+        LinearLayout t = ui.actionButton(0, on ? "开" : "关", on ? 2 : 1);
         t.setOnClickListener(v -> onChange.accept(!on));
         row.addView(t);
         return row;

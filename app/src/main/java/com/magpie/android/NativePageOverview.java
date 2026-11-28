@@ -71,11 +71,37 @@ final class NativePageOverview extends NativePage {
         // 用量是本地日志算的，很快就回来；额度要问供应商，可能十几秒。
         // 所以分两步画：先把数字摆上去，额度那块慢慢补，别让整页空着等。
         final String p = period;
+        final String cacheKey = "ov:" + p + ":" + providerFilter + ":" + modelFilter;
+
+        // 1) 先读本地缓存，立刻画出上次的数（不白屏）
+        JSONObject cachedU = null;
+        try {
+            String c = UsageCache.get(host, cacheKey);
+            if (c != null) {
+                cachedU = new JSONObject(c);
+            }
+        } catch (Exception ignored) {
+        }
+        final boolean hasCache = cachedU != null;
+        // 只在首次进入(页面还没内容)才先渲缓存，避免刷新时两次重建导致整页跳动
+        if (hasCache && !painted) {
+            final JSONObject cu = cachedU;
+            final java.util.List<String> cpv = new java.util.ArrayList<>();
+            final java.util.List<String> cmv = new java.util.ArrayList<>();
+            UsageFilterView.collectCandidates(cu, cpv, cmv);
+            host.post(() -> renderCached(cu, cpv, cmv));
+        }
+
+        // 2) 再从 magpie 拉最新
         MagpieApi.Result base = MagpieApi.usage(host, p);
         if (!base.ok()) {
             String why = base.why();
             host.post(() -> {
-                failed(why);
+                if (hasCache) {
+                    host.toastPublic("网络失败，显示的是上次缓存");
+                } else {
+                    failed(why);
+                }
                 done();
             });
             return;
@@ -92,7 +118,11 @@ final class NativePageOverview extends NativePage {
             if (!f.ok()) {
                 String why = f.why();
                 host.post(() -> {
-                    failed(why);
+                    if (hasCache) {
+                        host.toastPublic("网络失败，显示的是上次缓存");
+                    } else {
+                        failed(why);
+                    }
                     done();
                 });
                 return;
@@ -100,6 +130,10 @@ final class NativePageOverview extends NativePage {
             u = UsageFilterView.adaptFiltered(f.json());
         } else {
             u = baseJson;
+        }
+        try {
+            UsageCache.put(host, cacheKey, u.toString());
+        } catch (Exception ignored) {
         }
         boolean fresh = !quotaPending && cachedQuotas != null
                 && cachedQuotaVersion == QuotaCache.version()
@@ -197,6 +231,36 @@ final class NativePageOverview extends NativePage {
     // ------------------------------------------------------------------
 
     /** 所有周期选项：值 → 显示名。跟网页那个下拉一致。 */
+    /** 缓存优先：先用上次的 usage 立刻画（额度区先 loading），等后台最新覆盖。 */
+    private void renderCached(JSONObject u, java.util.List<String> pv, java.util.List<String> mv) {
+        rebuildKeepingScroll(() -> {
+        providerOptions.clear();
+        providerOptions.addAll(pv);
+        modelOptions.clear();
+        modelOptions.addAll(mv);
+        content.removeAllViews();
+        TextView hint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
+        hint.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), 0);
+        content.addView(hint);
+        content.addView(UsageFilterView.periodBar(host, ui, period, v -> onPeriodPicked(v)));
+        content.addView(UsageFilterView.dropdownRow(host, ui,
+                "全部供应商", providerFilter, providerOptions,
+                v -> {
+                    providerFilter = v;
+                    refresh(true);
+                },
+                "全部模型", modelFilter, modelOptions,
+                v -> {
+                    modelFilter = v;
+                    refresh(true);
+                }));
+        content.addView(heroCard(u));
+        content.addView(trendCard(u));
+        content.addView(quotaLoading(false));
+        content.addView(gatewayCard());
+            });
+    }
+
     /** 周期胶囊点了之后：换周期并重取（筛选保留）。 */
     private void onPeriodPicked(String v) {
         if (v == null || v.equals(period)) {
@@ -467,6 +531,7 @@ final class NativePageOverview extends NativePage {
                 (CharSequence) splitLine(in, out, cacheRead, cacheWrite)), designCellLp());
 
         // 请求卡：失败红 / 重试绿 / 取消黄 分色，流量在数字右侧竖排
+        // 请求数量：大数字独占整行；流量角标放卡片底部右对齐
         row1.addView(designCell("请求数量", NativeData.count(calls),
                 coloredNotes(errors, calls, retried, canceled),
                 trafficCorner(upBytes, downBytes)),
@@ -549,17 +614,25 @@ final class NativePageOverview extends NativePage {
         t.setSingleLine(true);
         box.addView(t);
 
-        // 数字行：左边大数字，右边可选的流量角标（竖排两行：↑一行 ↓一行）
+        // 数字行：左边大数字（自动缩字号/省略，绝不压到右侧角标），右边可选流量角标
         LinearLayout numRow = ui.row();
+        numRow.setClipChildren(true);
+        numRow.setClipToPadding(true);
         // 字号和等宽跟随主题（经典 30sp 无衬线 / 紧凑 28sp tnum）
         TextView v = ui.bigNum(big);
-        numRow.addView(v, ui.weight(1));
-        if (corner != null && !corner.isEmpty()) {
-            TextView cv = ui.text(corner, 11.5f, M3.ON_SURFACE_VARIANT, false);
-            cv.setGravity(Gravity.CENTER_VERTICAL);
-            cv.setLineSpacing(ui.dp(2), 1f);
-            numRow.addView(cv);
+        v.setSingleLine(true);
+        v.setMaxLines(1);
+        try {
+            // 数字太长时自动缩字号（18sp~主题字号），保证不越界、不压角标
+            int maxSp = Math.max(20, Math.round(v.getTextSize()
+                    / host.getResources().getDisplayMetrics().scaledDensity));
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                v.setAutoSizeTextTypeUniformWithConfiguration(20, maxSp, 1,
+                        android.util.TypedValue.COMPLEX_UNIT_SP);
+            }
+        } catch (Throwable ignored) {
         }
+        numRow.addView(v, ui.weight(1));
         LinearLayout.LayoutParams nrlp = ui.matchWrap(6);
         box.addView(numRow, nrlp);
 
@@ -571,7 +644,26 @@ final class NativePageOverview extends NativePage {
         // 副文三行（失败/重试/取消各一行），放不下才省略
         s.setMaxLines(3);
         s.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        box.addView(s);
+
+        if (corner != null && !corner.isEmpty()) {
+            // FrameLayout 叠放：副文占满整宽各行不被挤断；流量浮在右下角，对齐最下两行
+            android.widget.FrameLayout fl = new android.widget.FrameLayout(host);
+            fl.addView(s, new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView cv = ui.text(corner, 11, M3.ON_SURFACE_VARIANT, false);
+            cv.setMaxLines(2);
+            cv.setLineSpacing(ui.dp(2), 1f);
+            cv.setGravity(Gravity.END);
+            android.widget.FrameLayout.LayoutParams clp = new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.END);
+            clp.rightMargin = 0;
+            clp.bottomMargin = 0;
+            fl.addView(cv, clp);
+            box.addView(fl, ui.matchWrap(0));
+        } else {
+            box.addView(s);
+        }
         return box;
     }
 
@@ -626,7 +718,6 @@ final class NativePageOverview extends NativePage {
             sb.setSpan(warnStyle, st, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
 
-        // 第四行不放了：上下行流量在标题行右侧角标
         return sb;
     }
 
@@ -1122,8 +1213,7 @@ final class NativePageOverview extends NativePage {
         t.setLayoutParams(ui.matchWrap(8));
         t.setLineSpacing(ui.dp(2), 1f);
         card.addView(t);
-        TextView more = ui.pill("去账号页看看", M3.SECONDARY_CONTAINER, M3.ON_SECONDARY_CONTAINER);
-        more.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
+        LinearLayout more = ui.actionButton(0, "去账号页看看", 0);
         more.setOnClickListener(v -> host.selectTab(NativeHome.TAB_ACCOUNTS, true));
         LinearLayout row = ui.row();
         row.setLayoutParams(ui.matchWrap(10));

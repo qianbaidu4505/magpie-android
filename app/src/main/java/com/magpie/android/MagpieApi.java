@@ -207,7 +207,31 @@ final class MagpieApi {
     // ------------------------------------------------------------------
 
     static Result get(Context ctx, String path, int connectMs, int readMs) {
-        return req(ctx, "GET", path, null, connectMs, readMs);
+        Result r = req(ctx, "GET", path, null, connectMs, readMs);
+        // 成功的 GET 自动写页面缓存（供「先缓存后刷新」）；失败/异常不影响返回
+        try {
+            if (r != null && r.ok() && r.body != null) {
+                PageCache.put(ctx, path, r.body);
+            }
+        } catch (Throwable ignored) {
+        }
+        return r;
+    }
+
+    /** 取某个 path 的缓存 Result（ok=true、body=缓存）；没有缓存返回 null。 */
+    static Result cached(Context ctx, String path) {
+        try {
+            String b = PageCache.get(ctx, path);
+            if (b == null || b.isEmpty()) {
+                return null;
+            }
+            Result r = new Result();
+            r.code = 200;
+            r.body = b;
+            return r;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     static Result post(Context ctx, String path, String json, int readMs) {

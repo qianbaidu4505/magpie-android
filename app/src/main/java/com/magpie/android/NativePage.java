@@ -27,6 +27,8 @@ abstract class NativePage {
     private final TextView refreshHint;
 
     volatile boolean loading;
+    /** 是否已绘制过真实内容（首绘后置 true，缓存优先只用于首绘）。 */
+    protected boolean painted = false;
     /** 后台真正在跑着的加载：onDetach 不清它，避免快速回挂时并发第二份 load。 */
     private volatile boolean inFlight;
     long lastLoadAt;
@@ -219,6 +221,7 @@ abstract class NativePage {
         host.post(() -> {
             inFlight = false;
             loading = false;
+            painted = true;
             headerSpinner(false);
             if (layout != null) {
                 layout.finishRefresh();

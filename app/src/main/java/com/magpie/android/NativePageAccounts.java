@@ -91,6 +91,52 @@ final class NativePageAccounts extends NativePage {
         return "账号";
     }
 
+    /** 从 providers(?last=1) 结果解析出「关掉的供应商」和账号/Key 开关状态。 */
+    private void parseProvidersInto(MagpieApi.Result prov, Map<String, String> off,
+                                    Map<String, Boolean> state) {
+        if (prov == null || !prov.ok()) {
+            return;
+        }
+        JSONObject o = prov.json();
+        JSONArray arr = NativeData.arr(o, "providers");
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject p = NativeData.at(arr, i);
+            if (p == null) {
+                continue;
+            }
+            String id = NativeData.str(p, "id", "");
+            if (NativeData.flag(p, "off")) {
+                off.put(id, NativeData.str(p, "name", ""));
+            }
+            JSONObject acct = NativeData.obj(p, "account");
+            if (acct != null) {
+                JSONArray logins = NativeData.arr(acct, "logins");
+                for (int j = 0; j < logins.length(); j++) {
+                    JSONObject l = NativeData.at(logins, j);
+                    if (l != null) {
+                        state.put(id + "|" + NativeData.str(l, "user", ""),
+                                NativeData.flag(l, "on"));
+                    }
+                }
+            }
+            JSONArray keys = NativeData.arr(p, "keyList");
+            for (int j = 0; j < keys.length(); j++) {
+                JSONObject k = NativeData.at(keys, j);
+                if (k != null) {
+                    boolean on = NativeData.flag(k, "on");
+                    String masked = NativeData.str(k, "masked", "");
+                    String keyName = NativeData.str(k, "name", "");
+                    if (!masked.isEmpty()) {
+                        state.put(id + "|key|" + masked, on);
+                    }
+                    if (!keyName.isEmpty() && !keyName.equals(masked)) {
+                        state.put(id + "|key|" + keyName, on);
+                    }
+                }
+            }
+        }
+    }
+
     @Override
     void load() {
         // 并行拉一次「今日 usage」的账号级缓存命中率（失败静默跳过，不影响额度展示）
@@ -129,10 +175,51 @@ final class NativePageAccounts extends NativePage {
         hitThread.setDaemon(true);
         hitThread.start();
 
+        // 缓存优先：额度/供应商/状态都有缓存就先画上次的（额度最慢，收益最大）
+        boolean acctHasCache = false;
+        try {
+            MagpieApi.Result cq = MagpieApi.cached(host, "/api/usage/quotas");
+            if (cq != null && cq.array() != null && !painted) {
+                acctHasCache = true;
+                final JSONArray cqArr = QuotaCache.merge(cq.array());
+                final Map<String, String> coff = new LinkedHashMap<>();
+                final Map<String, Boolean> cstate = new LinkedHashMap<>();
+                MagpieApi.Result cp = MagpieApi.cached(host, "/api/providers?last=1");
+                if (cp != null) {
+                    parseProvidersInto(cp, coff, cstate);
+                }
+                MagpieApi.Result ccs = MagpieApi.cached(host, "/api/state?last=1");
+                final JSONObject cCheck = (ccs != null) ? ccs.json() : null;
+                host.post(() -> {
+                    onState.clear();
+                    onState.putAll(cstate);
+                    offProviders.clear();
+                    offProviders.putAll(coff);
+                    if (cCheck != null) {
+                        checkinState = cCheck;
+                    }
+                    render(cqArr);
+                    TextView hint = ui.text("缓存 · 更新中…", 10.5f,
+                            M3.ON_SURFACE_VARIANT, false);
+                    hint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), 0);
+                    content.addView(hint, 0);
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+        final boolean hasCache = acctHasCache;
+
         MagpieApi.Result quota = MagpieApi.quotas(host);
         if (!quota.ok()) {
-            host.post(() -> failed(quota.why()));
-            host.post(this::done);
+            final String why = quota.why();
+            host.post(() -> {
+                if (hasCache) {
+                    host.toastPublic("网络失败，显示的是上次缓存");
+                } else {
+                    failed(why);
+                }
+                done();
+            });
             return;
         }
         // 供应商列表只是用来标「关掉的」，读不到不影响这一页
@@ -489,18 +576,15 @@ final class NativePageAccounts extends NativePage {
     /** 「全部展开 / 全部收起」两个小胶囊，省得一家家点。 */
     private View expandAllBar(Map<String, List<JSONObject>> byProvider) {
         LinearLayout row = ui.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(2));
 
-        // 四颗同级胶囊挤一行，视觉重量一样，用户得读字才知道区别。
-        // 按「主操作 / 次操作 / 视图开关」三层递减，右边那颗靠位置自解释。
-        TextView refreshModels = ui.pill("刷新模型", M3.SECONDARY_CONTAINER,
-                M3.ON_SECONDARY_CONTAINER);
-        refreshModels.setPadding(ui.dp(14), ui.dp(7), ui.dp(14), ui.dp(7));
+        // 统一精致的胶囊：主操作(刷新模型)用强调色，次操作(全部模型/展开)用描边款
+        LinearLayout refreshModels = ui.actionButton(R.drawable.ic_rotate_cw, "刷新模型", 0);
         refreshModels.setOnClickListener(v -> refreshModels());
         row.addView(refreshModels);
 
-        TextView allModels = ui.pill("全部模型", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
-        allModels.setPadding(ui.dp(14), ui.dp(7), ui.dp(14), ui.dp(7));
+        LinearLayout allModels = ui.actionButton(R.drawable.ic_layout_dashboard, "全部模型", 1);
         LinearLayout.LayoutParams mlp = ui.wrap();
         mlp.leftMargin = ui.dp(8);
         allModels.setOnClickListener(v -> showAllModels());
@@ -517,9 +601,8 @@ final class NativePageAccounts extends NativePage {
             }
         }
         final boolean exp = anyExpanded;
-        TextView toggle = ui.pill(exp ? "全部收起" : "全部展开",
-                M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE_VARIANT);
-        toggle.setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7));
+        LinearLayout toggle = ui.actionButton(R.drawable.ic_arrow_down_to_line,
+                exp ? "全部收起" : "全部展开", 1);
         toggle.setOnClickListener(v -> {
             // 两层都要动：只收 prov: 层的话账号卡还是展开的，看着没反应
             for (Map.Entry<String, List<JSONObject>> e : byProvider.entrySet()) {
@@ -1695,8 +1778,7 @@ final class NativePageAccounts extends NativePage {
         t.setLineSpacing(ui.dp(3), 1f);
         card.addView(t);
 
-        TextView go = ui.pill("打开网页界面", M3.SECONDARY_CONTAINER, M3.ON_SECONDARY_CONTAINER);
-        go.setPadding(ui.dp(18), ui.dp(9), ui.dp(18), ui.dp(9));
+        LinearLayout go = ui.actionButton(0, "打开网页界面", 0);
         go.setOnClickListener(v -> host.startActivity(
                 new android.content.Intent(host, MainActivity.class)));
         LinearLayout row = ui.row();
