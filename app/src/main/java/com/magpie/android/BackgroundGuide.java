@@ -51,7 +51,7 @@ public final class BackgroundGuide {
         box.addView(rowX);
 
         TextView note = new TextView(activity);
-        note.setTextSize(11f);
+        note.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(activity, 11f));
         note.setTextColor(c[M3.OUTLINE]);
         note.setText(R.string.lan_security);
         note.setPadding(0, dp(activity, 12), 0, 0);
@@ -101,20 +101,20 @@ public final class BackgroundGuide {
         row.setLayoutParams(lp);
 
         TextView t = new TextView(activity);
-        t.setTextSize(13.5f);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(activity, 13.5f));
         t.setTextColor(c[M3.ON_SURFACE]);
         t.setText(title);
         row.addView(t);
 
         TextView h = new TextView(activity);
-        h.setTextSize(12f);
+        h.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(activity, 12f));
         h.setTextColor(c[M3.ON_SURFACE_VARIANT]);
         h.setText(hint);
         row.addView(h);
 
         if (action != null && onAction != null) {
             TextView go = new TextView(activity);
-            go.setTextSize(12.5f);
+            go.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(activity, 12.5f));
             go.setTextColor(c[M3.PRIMARY]);
             go.setText(action);
             go.setPadding(0, dp(activity, 4), 0, 0);

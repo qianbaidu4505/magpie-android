@@ -675,11 +675,11 @@ final class NativePageMasking extends NativePage {
                 android.graphics.Paint text = new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
                 text.setColor(ui.col(M3.ON_SURFACE));
-                text.setTextSize(ui.dp(12));
+                text.setTextSize(Ui.spPxOf(host, 12f));
                 android.graphics.Paint dim = new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
                 dim.setColor(ui.col(M3.PRIMARY));
-                dim.setTextSize(ui.dp(11));
+                dim.setTextSize(Ui.spPxOf(host, 11f));
                 dim.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
 
                 int w = getWidth();
@@ -1651,7 +1651,7 @@ final class NativePageMasking extends NativePage {
         android.widget.EditText input = new android.widget.EditText(host);
         input.setSingleLine(true);
         input.setHint("输入一个词");
-        input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
+        input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13));
         input.setTextColor(ui.col(M3.ON_SURFACE));
         input.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
         GradientDrawable ibg = new GradientDrawable();

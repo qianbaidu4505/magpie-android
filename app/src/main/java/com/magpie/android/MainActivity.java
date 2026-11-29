@@ -1220,7 +1220,7 @@ public class MainActivity extends Activity {
 
     private TextView label(int[] c, int text, boolean bright) {
         TextView t = new TextView(this);
-        t.setTextSize(12f);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(this, 12f));
         t.setText(text);
         t.setTextColor(c[bright ? M3.ON_SURFACE : M3.ON_SURFACE_VARIANT]);
         t.setPadding(0, dp(12), 0, 0);

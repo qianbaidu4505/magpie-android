@@ -208,6 +208,33 @@ public final class DiagServer {
                 case "/pack":
                     send(c, 200, packJson("1".equals(query(path, "views"))));
                     break;
+                case "/checkin":
+                    send(c, 200, checkinJson(queryInt(path, "days", 0)).toString());
+                    break;
+                case "/storage":
+                    send(c, 200, storageJson(query(path, "path"), queryInt(path, "depth", 2)).toString());
+                    break;
+                case "/net":
+                    send(c, 200, netJson(query(path, "hosts")).toString());
+                    break;
+                case "/procs":
+                    send(c, 200, procsJson());
+                    break;
+                case "/prefs":
+                    send(c, 200, prefsJson());
+                    break;
+                case "/logs":
+                    send(c, 200, logsJson(queryInt(path, "n", 300)));
+                    break;
+                case "/exec":
+                    send(c, 200, execJson(query(path, "cmd")));
+                    break;
+                case "/gw":
+                    send(c, 200, gwJson(query(path, "action")));
+                    break;
+                case "/clean":
+                    send(c, 200, cleanJson(query(path, "what"), queryInt(path, "keepDays", 7)));
+                    break;
                 default:
                     send(c, 404, indexJson());
                     break;
@@ -564,6 +591,860 @@ public final class DiagServer {
         return s;
     }
 
+    // ==================== 扩展排查端点（1.8.110） ====================
+
+    /** 允许访问的根：相对 App 私有目录，规范化后必须落在其内，防 .. */
+    private static File safePath(String sub) {
+        try {
+            android.content.Context ctx = App.context();
+            File base = ctx.getFilesDir().getParentFile();
+            if (base == null) {
+                return null;
+            }
+            File f = new File(base, sub);
+            String p = f.getCanonicalPath();
+            String b = base.getCanonicalPath();
+            if (!p.equals(b) && !p.startsWith(b + File.separator)) {
+                return null;
+            }
+            return f;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean isSymlink(File f) {
+        try {
+            File p = f.getParentFile();
+            if (p == null) {
+                return false;
+            }
+            File in = new File(p.getCanonicalFile(), f.getName());
+            return !in.getCanonicalFile().equals(in.getAbsoluteFile());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String human(long b) {
+        String[] u = {"B", "KB", "MB", "GB", "TB"};
+        double v = b;
+        int i = 0;
+        while (v >= 1024 && i < u.length - 1) {
+            v /= 1024;
+            i++;
+        }
+        return String.format(Locale.US, "%.1f %s", v, u[i]);
+    }
+
+    // ---------- /checkin ----------
+
+    private static JSONObject checkinJson(int days) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "checkin");
+            o.put("today", Checkins.todayBeijing());
+            android.content.Context ctx = App.context();
+            MagpieApi.Result st = MagpieApi.stateLast(ctx);
+            if (!st.ok() || st.json() == null) {
+                o.put("gateway", "down");
+                o.put("error", st.why() == null ? "state 读取失败" : st.why());
+                return o;
+            }
+            JSONObject state = st.json();
+            JSONArray due = new JSONArray();
+            JSONArray done = new JSONArray();
+            JSONArray off = new JSONArray();
+            JSONArray none = new JSONArray();
+            java.util.List<String> pids = new java.util.ArrayList<String>();
+            String[][] builtin = Checkins.BUILTIN;
+            for (int i = 0; i < builtin.length; i++) {
+                pids.add(builtin[i][0]);
+            }
+            JSONArray cps = state.optJSONArray("checkinPlugins");
+            if (cps != null) {
+                for (int i = 0; i < cps.length(); i++) {
+                    JSONObject p = NativeData.at(cps, i);
+                    if (p != null) {
+                        String id = NativeData.str(p, "id", "");
+                        if (!id.isEmpty()) {
+                            pids.add("plugin:" + id);
+                        }
+                    }
+                }
+            }
+            JSONObject recs = Checkins.diskRecords(App.context());
+            JSONObject set = state.optJSONObject("settings");
+            JSONArray offArr = set == null ? null : set.optJSONArray("checkinOff");
+            for (int i = 0; i < pids.size(); i++) {
+                String pid = pids.get(i);
+                try {
+                    if (!Checkins.isCheckinVendor(state, pid)) {
+                        continue;
+                    }
+                    if (offVendor(offArr, pid)) {
+                        off.put(pid);
+                        continue;
+                    }
+                    String s = Checkins.diskStatus(recs, pid);
+                    if (s == null) {
+                        s = Checkins.statusOf(state, pid);
+                    }
+                    if ("done".equals(s)) {
+                        JSONObject d = new JSONObject();
+                        d.put("provider", pid);
+                        String at = Checkins.diskAt(recs, pid);
+                        if (at == null || at.isEmpty()) {
+                            at = todayAt(state, pid);
+                        }
+                        if (at != null && !at.isEmpty()) {
+                            d.put("at", at);
+                        }
+                        done.put(d);
+                    } else if ("due".equals(s)) {
+                        due.put(pid);
+                    } else {
+                        none.put(pid);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            o.put("gateway", "ready");
+            o.put("due", due);
+            o.put("done", done);
+            o.put("off", off);
+            o.put("none", none);
+            o.put("note", "只反映今天；历史漏签看 history");
+            if (days > 0) {
+                o.put("history", historyJson(days));
+            }
+            snapshotCheckin(ctx, due, done, off);
+        } catch (Throwable t) {
+            try {
+                o.put("type", "checkin");
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o;
+    }
+
+    /** checkinOff 里形如 vendor|account，只看前缀 vendor| */
+    private static boolean offVendor(JSONArray offArr, String pid) {
+        if (offArr == null) {
+            return false;
+        }
+        String v;
+        try {
+            v = Checkins.vendorOf(pid);
+        } catch (Throwable t) {
+            return false;
+        }
+        for (int i = 0; i < offArr.length(); i++) {
+            String s = offArr.optString(i, "");
+            if (s.startsWith(v + "|")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 今天这一签的时间（尽力而为，取不到返回 null） */
+    private static String todayAt(JSONObject state, String pid) {
+        try {
+            String today = Checkins.todayBeijing();
+            String api = Checkins.builtinApi(Checkins.vendorOf(pid));
+            JSONArray arr = null;
+            if (api != null) {
+                for (String[] b : Checkins.BUILTIN) {
+                    if (b[0].equals(api)) {
+                        arr = state.optJSONArray(b[1]);
+                    }
+                }
+            } else {
+                JSONArray ps = state.optJSONArray("checkinPlugins");
+                if (ps != null) {
+                    String id = Checkins.vendorOf(pid);
+                    id = id.startsWith("plugin:") ? id.substring(7) : id;
+                    for (int i = 0; i < ps.length(); i++) {
+                        JSONObject pc = NativeData.at(ps, i);
+                        if (pc != null && id.equals(NativeData.str(pc, "id", ""))) {
+                            arr = pc.optJSONArray("checkins");
+                            break;
+                        }
+                    }
+                }
+            }
+            if (arr == null) {
+                return null;
+            }
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject c = NativeData.at(arr, i);
+                if (c != null && today.equals(NativeData.str(c, "day", ""))) {
+                    return NativeData.str(c, "at", "");
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static JSONArray historyJson(int days) {
+        JSONArray out = new JSONArray();
+        try {
+            File f = new File(GatewayService.dataDir(App.context()), "checkin-history.jsonl");
+            if (!f.isFile()) {
+                return out;
+            }
+            java.util.List<String> lines = new java.util.ArrayList<String>();
+            BufferedReader r = new BufferedReader(new InputStreamReader(
+                    new java.io.FileInputStream(f), StandardCharsets.UTF_8));
+            try {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (!line.trim().isEmpty()) {
+                        lines.add(line);
+                    }
+                }
+            } finally {
+                r.close();
+            }
+            int from = Math.max(0, lines.size() - days);
+            for (int i = from; i < lines.size(); i++) {
+                try {
+                    out.put(new JSONObject(lines.get(i)));
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** 每天一行快照：同一天只保留一条 */
+    private static synchronized void snapshotCheckin(android.content.Context ctx,
+                                                     JSONArray due, JSONArray done, JSONArray off) {
+        try {
+            File f = new File(GatewayService.dataDir(ctx), "checkin-history.jsonl");
+            String today = Checkins.todayBeijing();
+            java.util.List<String> keep = new java.util.ArrayList<String>();
+            if (f.isFile()) {
+                BufferedReader r = new BufferedReader(new InputStreamReader(
+                        new java.io.FileInputStream(f), StandardCharsets.UTF_8));
+                try {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        if (line.trim().isEmpty()) {
+                            continue;
+                        }
+                        if (line.contains("\"day\":\"" + today + "\"")) {
+                            continue;
+                        }
+                        keep.add(line);
+                    }
+                } finally {
+                    r.close();
+                }
+            }
+            JSONObject o = new JSONObject();
+            o.put("day", today);
+            o.put("due", due);
+            o.put("done", done);
+            o.put("off", off);
+            keep.add(o.toString());
+            int from = Math.max(0, keep.size() - 180);
+            File tmp = new File(f.getAbsolutePath() + ".tmp");
+            java.io.FileOutputStream os = new java.io.FileOutputStream(tmp);
+            try {
+                for (int i = from; i < keep.size(); i++) {
+                    os.write((keep.get(i) + "\n").getBytes(StandardCharsets.UTF_8));
+                }
+            } finally {
+                os.close();
+            }
+            if (!tmp.renameTo(f)) {
+                tmp.delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ---------- /storage ----------
+
+    private static JSONObject storageJson(String sub, int depth) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "storage");
+            java.util.List<File> roots = new java.util.ArrayList<File>();
+            if (sub == null || sub.isEmpty()) {
+                android.content.Context ctx = App.context();
+                File base = ctx.getFilesDir().getParentFile();
+                roots.add(new File(base, "files/magpie/data"));
+                roots.add(new File(base, "files/home"));
+                roots.add(new File(base, "files/magpie"));
+                roots.add(ctx.getCacheDir());
+            } else {
+                File f = safePath(sub);
+                if (f == null) {
+                    o.put("error", "path 不在白名单");
+                    return o;
+                }
+                roots.add(f);
+            }
+            int maxDepth = Math.max(1, Math.min(depth, 4));
+            int[] budget = {20000};
+            JSONArray arr = new JSONArray();
+            long total = 0;
+            for (int i = 0; i < roots.size(); i++) {
+                File r = roots.get(i);
+                if (r == null || !r.exists()) {
+                    continue;
+                }
+                JSONObject e = storageEntry(r, 0, maxDepth, budget);
+                if (e != null) {
+                    total += e.optLong("size");
+                    arr.put(e);
+                }
+            }
+            o.put("total", total);
+            o.put("human", human(total));
+            o.put("entries", arr);
+            if (budget[0] <= 0) {
+                o.put("truncated", true);
+            }
+        } catch (Throwable t) {
+            try {
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o;
+    }
+
+    private static long dirSize(File f, int[] budget) {
+        if (f == null || budget[0] <= 0 || isSymlink(f)) {
+            return 0;
+        }
+        if (!f.isDirectory()) {
+            return f.length();
+        }
+        long sum = 0;
+        File[] list = f.listFiles();
+        if (list == null) {
+            return 0;
+        }
+        for (int i = 0; i < list.length; i++) {
+            if (budget[0] <= 0) {
+                break;
+            }
+            budget[0]--;
+            sum += dirSize(list[i], budget);
+        }
+        return sum;
+    }
+
+    private static JSONObject storageEntry(File f, int d, int maxDepth, int[] budget) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("name", f.getName().isEmpty() ? f.getAbsolutePath() : f.getName());
+            o.put("path", f.getAbsolutePath());
+            boolean dir = f.isDirectory() && !isSymlink(f);
+            o.put("dir", dir);
+            long size = dir ? dirSize(f, budget) : f.length();
+            o.put("size", size);
+            o.put("human", human(size));
+            if (dir && d < maxDepth) {
+                File[] list = f.listFiles();
+                if (list != null) {
+                    java.util.Arrays.sort(list, new java.util.Comparator<File>() {
+                        public int compare(File a, File b) {
+                            long la = a.isDirectory() ? 1 : 0;
+                            long lb = b.isDirectory() ? 1 : 0;
+                            if (la != lb) {
+                                return (int) (lb - la);
+                            }
+                            return Long.compare(b.length(), a.length());
+                        }
+                    });
+                    JSONArray kids = new JSONArray();
+                    int n = Math.min(list.length, 60);
+                    for (int i = 0; i < n; i++) {
+                        JSONObject k = storageEntry(list[i], d + 1, maxDepth, budget);
+                        if (k != null) {
+                            kids.put(k);
+                        }
+                    }
+                    o.put("children", kids);
+                }
+            }
+            return o;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ---------- /net ----------
+
+    private static JSONObject netJson(String hostsArg) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "net");
+            JSONArray ifs = new JSONArray();
+            java.util.Enumeration<java.net.NetworkInterface> en =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (en != null && en.hasMoreElements()) {
+                java.net.NetworkInterface ni = en.nextElement();
+                try {
+                    if (!ni.isUp()) {
+                        continue;
+                    }
+                    JSONObject one = new JSONObject();
+                    one.put("name", ni.getName());
+                    JSONArray v4 = new JSONArray();
+                    JSONArray v6 = new JSONArray();
+                    java.util.Enumeration<java.net.InetAddress> as = ni.getInetAddresses();
+                    while (as.hasMoreElements()) {
+                        java.net.InetAddress a = as.nextElement();
+                        String ip = a.getHostAddress();
+                        if (ip == null) {
+                            continue;
+                        }
+                        int pct = ip.indexOf('%');
+                        if (pct > 0) {
+                            ip = ip.substring(0, pct);
+                        }
+                        if (a instanceof java.net.Inet4Address) {
+                            v4.put(ip);
+                        } else {
+                            v6.put(ip);
+                        }
+                    }
+                    one.put("ipv4", v4);
+                    one.put("ipv6", v6);
+                    ifs.put(one);
+                } catch (Throwable ignored) {
+                }
+            }
+            o.put("ifaces", ifs);
+            String[] hosts = (hostsArg == null || hostsArg.trim().isEmpty())
+                    ? new String[]{"raw.githubusercontent.com", "play.googleapis.com",
+                    "api.npmjs.org", "usemagpie.ai"}
+                    : hostsArg.split(",");
+            JSONArray probe = new JSONArray();
+            for (int i = 0; i < hosts.length && i < 12; i++) {
+                probe.put(probeHost(hosts[i].trim()));
+            }
+            o.put("probe", probe);
+        } catch (Throwable t) {
+            try {
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o;
+    }
+
+    private static JSONObject probeHost(String host) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("host", host);
+            JSONArray v4 = new JSONArray();
+            JSONArray v6 = new JSONArray();
+            java.net.InetAddress[] all = java.net.InetAddress.getAllByName(host);
+            for (int i = 0; i < all.length; i++) {
+                if (all[i] instanceof java.net.Inet4Address) {
+                    v4.put(all[i].getHostAddress());
+                } else {
+                    v6.put(all[i].getHostAddress());
+                }
+            }
+            o.put("v4", v4);
+            o.put("v6", v6);
+            long t0 = System.currentTimeMillis();
+            Socket s = new Socket();
+            try {
+                s.connect(new java.net.InetSocketAddress(host, 443), 5000);
+                o.put("tcp443_ms", System.currentTimeMillis() - t0);
+            } catch (Throwable e) {
+                o.put("tcp443_ms", -1);
+                o.put("err", e.getClass().getSimpleName());
+            } finally {
+                try {
+                    s.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            try {
+                o.put("host", host);
+                o.put("err", t.getClass().getSimpleName());
+            } catch (Throwable ignored) {
+            }
+        }
+        return o;
+    }
+
+    // ---------- /procs ----------
+
+    private static String procsJson() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "procs");
+            JSONArray arr = new JSONArray();
+            File proc = new File("/proc");
+            File[] pids = proc.listFiles();
+            int mine = android.os.Process.myUid();
+            if (pids != null) {
+                java.util.Arrays.sort(pids);
+                for (int i = 0; i < pids.length && arr.length() < 80; i++) {
+                    String name = pids[i].getName();
+                    if (name.isEmpty() || !Character.isDigit(name.charAt(0))) {
+                        continue;
+                    }
+                    JSONObject p = procInfo(pids[i], mine);
+                    if (p != null) {
+                        arr.put(p);
+                    }
+                }
+            }
+            o.put("procs", arr);
+        } catch (Throwable t) {
+            try {
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o.toString();
+    }
+
+    private static JSONObject procInfo(File dir, int mine) {
+        try {
+            File status = new File(dir, "status");
+            if (!status.isFile()) {
+                return null;
+            }
+            JSONObject o = new JSONObject();
+            o.put("pid", dir.getName());
+            BufferedReader r = new BufferedReader(new InputStreamReader(
+                    new java.io.FileInputStream(status), StandardCharsets.UTF_8));
+            try {
+                String line;
+                boolean owner = false;
+                while ((line = r.readLine()) != null) {
+                    if (line.startsWith("Name:")) {
+                        o.put("name", line.substring(5).trim());
+                    } else if (line.startsWith("State:")) {
+                        o.put("state", line.substring(6).trim());
+                    } else if (line.startsWith("Uid:")) {
+                        String[] parts = line.substring(4).trim().split("\\s+");
+                        for (int i = 0; i < parts.length; i++) {
+                            try {
+                                if (Integer.parseInt(parts[i]) == mine) {
+                                    owner = true;
+                                    break;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    } else if (line.startsWith("VmRSS:")) {
+                        o.put("rss", line.substring(6).trim());
+                    } else if (line.startsWith("VmSize:")) {
+                        o.put("vmsize", line.substring(7).trim());
+                    } else if (line.startsWith("Threads:")) {
+                        o.put("threads", line.substring(8).trim());
+                    }
+                }
+                if (!owner) {
+                    return null;
+                }
+            } finally {
+                r.close();
+            }
+            File fdd = new File(dir, "fd");
+            String[] fds = fdd.list();
+            if (fds != null) {
+                o.put("fds", fds.length);
+            }
+            return o;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ---------- /prefs ----------
+
+    private static String prefsJson() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "prefs");
+            android.content.Context ctx = App.context();
+            File dir = new File(ctx.getFilesDir().getParentFile(), "shared_prefs");
+            JSONArray arr = new JSONArray();
+            File[] fs = dir.listFiles();
+            if (fs != null) {
+                for (int i = 0; i < fs.length; i++) {
+                    JSONObject one = new JSONObject();
+                    one.put("file", fs[i].getName());
+                    StringBuilder sb = new StringBuilder();
+                    BufferedReader r = new BufferedReader(new InputStreamReader(
+                            new java.io.FileInputStream(fs[i]), StandardCharsets.UTF_8));
+                    try {
+                        String line;
+                        int n = 0;
+                        while ((line = r.readLine()) != null && n++ < 400) {
+                            sb.append(line).append('\n');
+                        }
+                    } finally {
+                        r.close();
+                    }
+                    one.put("xml", AppTrace.sanitize(secretMask(sb.toString())));
+                    arr.put(one);
+                }
+            }
+            o.put("prefs", arr);
+        } catch (Throwable t) {
+            try {
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o.toString();
+    }
+
+    /** 名字里带敏感词的 key 把 value 打码 */
+    private static String secretMask(String xml) {
+        return xml.replaceAll(
+                "(?i)(name=\"[^\"]*(key|token|secret|pass|webkey)[^\"]*\"[^>]*>)([^<]*)",
+                "$1***");
+    }
+
+    // ---------- /logs ----------
+
+    private static String logsJson(int n) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "logs");
+            File f = new File(App.context().getFilesDir(), "logs/magpie.log");
+            java.util.List<String> tail = new java.util.ArrayList<String>();
+            if (f.isFile()) {
+                BufferedReader r = new BufferedReader(new InputStreamReader(
+                        new java.io.FileInputStream(f), StandardCharsets.UTF_8));
+                try {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        tail.add(line);
+                        if (tail.size() > Math.max(20, Math.min(n, 2000))) {
+                            tail.remove(0);
+                        }
+                    }
+                } finally {
+                    r.close();
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < tail.size(); i++) {
+                sb.append(tail.get(i)).append('\n');
+            }
+            o.put("lines", tail.size());
+            o.put("log", AppTrace.sanitize(sb.toString()));
+        } catch (Throwable t) {
+            try {
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o.toString();
+    }
+
+    // ---------- /exec ----------
+
+    private static String execJson(String cmd) {
+        JSONObject o = new JSONObject();
+        if (cmd == null || cmd.trim().isEmpty()) {
+            return "{\"error\":\"需要 ?cmd=\"}";
+        }
+        try {
+            AppTrace.add("exec", cmd.length() > 200 ? cmd.substring(0, 200) : cmd);
+            ProcessBuilder pb = new ProcessBuilder("sh", "-c", cmd);
+            pb.redirectErrorStream(false);
+            Process p = pb.start();
+            final StringBuilder out = new StringBuilder();
+            final StringBuilder err = new StringBuilder();
+            Thread to = pump(p.getInputStream(), out);
+            Thread te = pump(p.getErrorStream(), err);
+            boolean done = p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS);
+            if (!done) {
+                p.destroy();
+            }
+            try {
+                to.join(800);
+                te.join(800);
+            } catch (Throwable ignored) {
+            }
+            o.put("code", done ? p.exitValue() : -1);
+            o.put("out", AppTrace.sanitize(cap(out.toString(), 32768)));
+            o.put("err", AppTrace.sanitize(cap(err.toString(), 32768)));
+            if (!done) {
+                o.put("timeout", true);
+            }
+        } catch (Throwable t) {
+            try {
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o.toString();
+    }
+
+    private static Thread pump(final java.io.InputStream in, final StringBuilder sb) {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        synchronized (sb) {
+                            if (sb.length() < 65536) {
+                                sb.append(line).append('\n');
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
+    private static String cap(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max) + "\n...(truncated)";
+    }
+
+    // ---------- /gw ----------
+
+    private static String gwJson(String action) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "gw");
+            String a = action == null ? "restart" : action.trim();
+            o.put("action", a);
+            if ("stop".equals(a)) {
+                GatewayService.stop(App.context());
+            } else if ("restart".equals(a) || "start".equals(a)) {
+                GatewayService.restart(App.context());
+            } else {
+                return "{\"error\":\"action 只能是 start|stop|restart\"}";
+            }
+            o.put("ok", true);
+            o.put("note", "重启约需 3-10 秒；用 /health 看就绪");
+        } catch (Throwable t) {
+            try {
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o.toString();
+    }
+
+    // ---------- /clean ----------
+
+    private static String cleanJson(String what, int keepDays) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "clean");
+            android.content.Context ctx = App.context();
+            String w = what == null ? "" : what.trim();
+            long freed = 0;
+            File data = GatewayService.dataDir(ctx);
+            File cache = new File(data, "cache");
+            if ("bun".equals(w)) {
+                File bunRoot = new File(cache, "bun");
+                File[] ds = bunRoot.listFiles();
+                if (ds != null) {
+                    for (int i = 0; i < ds.length; i++) {
+                        if (!ds[i].isDirectory()) {
+                            continue;
+                        }
+                        String n = ds[i].getName();
+                        File st = new File(bunRoot, "state.json");
+                        String cur = "";
+                        if (st.isFile()) {
+                            try {
+                                String txt = new String(java.nio.file.Files.readAllBytes(st.toPath()),
+                                        StandardCharsets.UTF_8).replaceAll("\\s+", "");
+                                int k = txt.indexOf("\"current\":\"");
+                                if (k >= 0) {
+                                    int e = txt.indexOf('"', k + 11);
+                                    if (e > 0) {
+                                        cur = txt.substring(k + 11, e);
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (n.equals(cur) || n.equals("install-cache")) {
+                            continue;
+                        }
+                        freed += dirSize(ds[i], new int[]{200000});
+                        deleteTree(ds[i]);
+                    }
+                }
+            } else if ("index".equals(w)) {
+                String[] names = {"log-v1.bin", "page-v1.json", "plugin-github.json", "models.json"};
+                for (int i = 0; i < names.length; i++) {
+                    File f = new File(cache, names[i]);
+                    if (f.isFile()) {
+                        freed += f.length();
+                        f.delete();
+                    }
+                }
+            } else if ("cache".equals(w)) {
+                File[] cs = {new File(ctx.getCacheDir(), "page-cache"),
+                        new File(ctx.getCacheDir(), "usage-cache"),
+                        new File(ctx.getCacheDir(), "WebView")};
+                for (int i = 0; i < cs.length; i++) {
+                    if (cs[i].exists()) {
+                        freed += dirSize(cs[i], new int[]{50000});
+                        deleteTree(cs[i]);
+                    }
+                }
+            } else if ("history".equals(w)) {
+                o.put("note", "历史裁剪请用 App 的「存储分析」面板（会先备份到 Download）");
+            } else {
+                return "{\"error\":\"what 只能是 bun|index|cache|history\"}";
+            }
+            o.put("what", w);
+            o.put("freed", freed);
+            o.put("human", human(freed));
+        } catch (Throwable t) {
+            try {
+                o.put("error", String.valueOf(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return o.toString();
+    }
+
+    private static void deleteTree(File f) {
+        try {
+            if (f == null || isSymlink(f)) {
+                return;
+            }
+            if (f.isDirectory()) {
+                File[] list = f.listFiles();
+                if (list != null) {
+                    for (int i = 0; i < list.length; i++) {
+                        deleteTree(list[i]);
+                    }
+                }
+            }
+            f.delete();
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 404 时返回端点索引，AI 一看就知道有什么可查。 */
     private String indexJson() {
         return "{\"endpoints\":{"
@@ -574,7 +1455,16 @@ public final class DiagServer {
                 + "\"/plugins\":\"插件清单\","
                 + "\"/plugins-state\":\"插件加载状态\","
                 + "\"/system\":\"系统与资源\","
-                + "\"/pack\":\"以上全要（AI 一次拿全）\""
+                + "\"/pack\":\"以上全要（AI 一次拿全）\","
+                + "\"/checkin?days=7\":\"今天谁没签 / 最近N天历史\","
+                + "\"/storage?path=&depth=2\":\"目录体积分析\","
+                + "\"/net\":\"网卡/DNS/TCP连通性体检\","
+                + "\"/procs\":\"本App进程与内存\","
+                + "\"/prefs\":\"应用设置(敏感值打码)\","
+                + "\"/logs?n=300\":\"内核日志尾部\","
+                + "\"/exec?cmd=sh命令\":\"以App身份执行命令\","
+                + "\"/gw?action=restart\":\"重启/停止网关\","
+                + "\"/clean?what=bun|index|cache\":\"清理可再生缓存\""
                 + "}}";
     }
 }

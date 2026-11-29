@@ -303,7 +303,7 @@ final class PluginTools {
 
         TextView help = new TextView(act);
         help.setText(R.string.marvis_paste_help);
-        help.setTextSize(12);
+        help.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12));
         help.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
         help.setLineSpacing(ui.dp(2), 1f);
         help.setPadding(0, ui.dp(12), 0, 0);
@@ -315,7 +315,7 @@ final class PluginTools {
         lp.topMargin = ui.dp(10);
         input.setLayoutParams(lp);
         input.setHint(R.string.marvis_paste_hint);
-        input.setTextSize(12.5f);
+        input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12.5f));
         input.setMinLines(3);
         input.setMaxLines(6);
         input.setGravity(Gravity.TOP | Gravity.START);

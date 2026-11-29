@@ -591,7 +591,7 @@ final class NativePageAccounts extends NativePage {
                     : vendorTitle(vendor);
             android.widget.Switch swv = new android.widget.Switch(host);
             swv.setText(name);
-            swv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            swv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(14.5f));
             swv.setTextColor(ui.col(M3.ON_SURFACE));
             swv.setChecked(on);
             swv.setPadding(0, ui.dp(10), 0, ui.dp(10));
@@ -1291,7 +1291,7 @@ final class NativePageAccounts extends NativePage {
 
         if (kind != null && !kind.isEmpty()) {
             TextView k = ui.pill(kindName(kind), kindBg(kind), kindFg(kind));
-            k.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10f);
+            k.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(10f));
             k.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3));
             bar.addView(k);
         }
@@ -1299,7 +1299,7 @@ final class NativePageAccounts extends NativePage {
         bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
         TextView refresh = ui.pill("刷新额度", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
-        refresh.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10f);
+        refresh.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(10f));
         refresh.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
         refresh.setOnClickListener(v -> refreshOne(providerId, user, refresh));
         bar.addView(refresh);

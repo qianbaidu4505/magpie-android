@@ -378,4 +378,115 @@ final class Checkins {
         // 清单读空时的兜底：内置四家照样给签到按钮
         return builtinApi(vendor) != null;
     }
+
+    // ---------- 从内核落盘的 plugin-checkin.json 判断（state 里没有签到记录数组） ----------
+
+    /** 读 data/plugin-checkin.json，key = "vendor|account"。读不到返回 null。 */
+    static org.json.JSONObject diskRecords(Context ctx) {
+        try {
+            java.io.File f = new java.io.File(GatewayService.dataDir(ctx), "plugin-checkin.json");
+            if (!f.isFile()) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8));
+            try {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    sb.append(line).append('\n');
+                }
+            } finally {
+                r.close();
+            }
+            return new org.json.JSONObject(sb.toString());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** provider 可能对应的文件前缀（Trae 落盘用的是 trae-cn）。 */
+    private static java.util.Set<String> diskPrefixes(String providerId) {
+        java.util.Set<String> pre = new java.util.HashSet<String>();
+        String vendor = vendorOf(providerId);
+        pre.add(vendor);
+        if (vendor.startsWith("plugin:")) {
+            pre.add(vendor.substring(7));
+        }
+        if ("trae".equals(vendor)) {
+            pre.add("trae-cn");
+        }
+        if ("workbuddy".equals(vendor)) {
+            pre.add("workbuddy-ai");
+        }
+        pre.add(providerId);
+        return pre;
+    }
+
+    /** 今天签没签：done / due / none；recs 为 null 时返回 null（无法判断）。 */
+    static String diskStatus(org.json.JSONObject recs, String providerId) {
+        if (recs == null) {
+            return null;
+        }
+        try {
+            String today = todayBeijing();
+            java.util.Set<String> pre = diskPrefixes(providerId);
+            boolean any = false;
+            boolean done = false;
+            java.util.Iterator<String> it = recs.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                int bar = k.indexOf('|');
+                if (bar <= 0 || !pre.contains(k.substring(0, bar))) {
+                    continue;
+                }
+                org.json.JSONObject r = recs.optJSONObject(k);
+                if (r == null) {
+                    continue;
+                }
+                any = true;
+                String day = NativeData.str(r, "day", "");
+                String outcome = NativeData.str(r, "outcome", "");
+                if (today.equals(day) && !"failed".equals(outcome)) {
+                    done = true;
+                    break;
+                }
+            }
+            if (done) {
+                return "done";
+            }
+            return any ? "due" : "none";
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 今天这一签的时间（磁盘记录里取）。 */
+    static String diskAt(org.json.JSONObject recs, String providerId) {
+        if (recs == null) {
+            return null;
+        }
+        try {
+            String today = todayBeijing();
+            java.util.Set<String> pre = diskPrefixes(providerId);
+            java.util.Iterator<String> it = recs.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                int bar = k.indexOf('|');
+                if (bar <= 0 || !pre.contains(k.substring(0, bar))) {
+                    continue;
+                }
+                org.json.JSONObject r = recs.optJSONObject(k);
+                if (r == null) {
+                    continue;
+                }
+                if (today.equals(NativeData.str(r, "day", ""))
+                        && !"failed".equals(NativeData.str(r, "outcome", ""))) {
+                    return NativeData.str(r, "at", "");
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
 }

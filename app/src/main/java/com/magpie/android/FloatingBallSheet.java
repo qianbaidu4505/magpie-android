@@ -203,7 +203,7 @@ final class FloatingBallSheet {
     private static android.widget.Switch switchRow(Activity act, Ui ui, String label, boolean on) {
         android.widget.Switch sw = new android.widget.Switch(act);
         sw.setText(label);
-        sw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        sw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13.5f));
         sw.setTextColor(ui.col(M3.ON_SURFACE));
         sw.setChecked(on);
         sw.setPadding(0, ui.dp(6), 0, ui.dp(6));
@@ -337,7 +337,7 @@ final class FloatingBallSheet {
         final android.widget.EditText input = new android.widget.EditText(act);
         input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         input.setText(String.valueOf(cur));
-        input.setTextSize(14f);
+        input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(14f));
         input.setHint(min + " - " + max);
         AlertDialog d = new AlertDialog.Builder(act)
                 .setTitle(title)

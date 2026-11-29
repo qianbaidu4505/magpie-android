@@ -257,7 +257,7 @@ final class WhatsNew {
             boolean isSection = line.startsWith("•") == false;
             TextView t = new TextView(host);
             t.setText(line);
-            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, isSection ? 13 : 13.5f);
+            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(host, isSection ? 13 : 13.5f));
             t.setTextColor(isSection ? sectionColor : host.ui.col(M3.ON_SURFACE));
             t.setTypeface(null, isSection ? android.graphics.Typeface.BOLD
                     : android.graphics.Typeface.NORMAL);

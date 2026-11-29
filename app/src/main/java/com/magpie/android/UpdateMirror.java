@@ -62,7 +62,7 @@ final class UpdateMirror {
 
         TextView title = new TextView(act);
         title.setText(R.string.shell_mirror_dialog_title);
-        title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 21);
+        title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 21));
         title.setTextColor(c[M3.ON_SURFACE]);
         root.addView(title);
 
@@ -93,14 +93,14 @@ final class UpdateMirror {
             boolean isCur = (curRef[0] == null ? "" : curRef[0]).equals(prefix);
             TextView nameView = new TextView(act);
             nameView.setText(isCur ? (name + "  ✓") : name);
-            nameView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+            nameView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 15));
             nameView.setTextColor(c[M3.ON_SURFACE]);
             textWrap.addView(nameView);
             nameViews.add(nameView);
             baseNames.add(name);
             final TextView resultView = new TextView(act);
             resultView.setText("");
-            resultView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11);
+            resultView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 11));
             resultView.setTextColor(c[M3.ON_SURFACE_VARIANT]);
             textWrap.addView(resultView);
             row.addView(textWrap, new LinearLayout.LayoutParams(
@@ -108,7 +108,7 @@ final class UpdateMirror {
 
             final TextView test = new TextView(act);
             test.setText(R.string.update_mirror_test);
-            test.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
+            test.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 13));
             test.setTextColor(c[M3.PRIMARY]);
             test.setPadding(dp(act, 12), dp(act, 6), dp(act, 12), dp(act, 6));
             GradientDrawable tbg = new GradientDrawable();
@@ -156,13 +156,13 @@ final class UpdateMirror {
         customRow.setPadding(dp(act, 12), dp(act, 11), dp(act, 10), dp(act, 11));
         final TextView customLabel = new TextView(act);
         customLabel.setText("自定义…");
-        customLabel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+        customLabel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 15));
         customLabel.setTextColor(c[M3.ON_SURFACE]);
         customRow.addView(customLabel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView customArrow = new TextView(act);
         customArrow.setText("\u203A");
-        customArrow.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18);
+        customArrow.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 18));
         customArrow.setTextColor(c[M3.PRIMARY]);
         customArrow.setPadding(dp(act, 10), 0, dp(act, 6), 0);
         customRow.addView(customArrow);

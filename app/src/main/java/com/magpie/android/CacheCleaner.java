@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.view.Gravity;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -382,9 +383,13 @@ final class CacheCleaner {
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // ---- 标题 ----
-        root.addView(ui.text("缓存清理", 17, M3.ON_SURFACE, true));
+        root.addView(ui.text("存储分析", 17, M3.ON_SURFACE, true));
+        final TextView overview = ui.text("正在统计…", 16, M3.ON_SURFACE, true);
+        overview.setPadding(0, ui.dp(6), 0, ui.dp(2));
+        root.addView(overview);
         final int[] keepDays = {7};
         final Runnable[] loadRef = new Runnable[1];
+        final Runnable[] reloadStorageRef = new Runnable[1];
 
         root.addView(ui.banner(R.drawable.ic_trash_2,
                 "magpie 的缓存从不自动清理，实测能长到 350 MB 以上。"
@@ -449,6 +454,104 @@ final class CacheCleaner {
         listBox.setLayoutParams(ui.matchWrap(4));
         root.addView(listBox);
 
+        // ---- 存储分析（目录树）----
+        root.addView(ui.groupTitle(R.drawable.ic_folder_open, "存储分析"));
+        final LinearLayout storageBox = ui.column();
+        storageBox.setLayoutParams(ui.matchWrap(4));
+        root.addView(storageBox);
+        final java.util.Map<String, Long> sizeCache = new java.util.HashMap<>();
+        final java.util.List<SNode>[] treeRef = new java.util.List[1];
+        final TextView[] delBtnRef = new TextView[1];
+        final Runnable[] renderStorage = new Runnable[1];
+        renderStorage[0] = () -> {
+            storageBox.removeAllViews();
+            if (treeRef[0] == null) {
+                storageBox.addView(ui.text("扫描中…", 11.5f, M3.ON_SURFACE_VARIANT, false));
+                return;
+            }
+            renderStorageRows(act, ui, storageBox, treeRef[0], 0, renderStorage[0]);
+            java.util.List<SNode> sel = new java.util.ArrayList<>();
+            boolean[] bak = {false};
+            collectSelected(treeRef[0], sel, false, bak);
+            long total = 0;
+            for (SNode n : sel) {
+                total += n.size;
+            }
+            if (delBtnRef[0] != null) {
+                delBtnRef[0].setText("删除选中（" + sel.size() + " 项，共 " + human(total) + "）");
+            }
+        };
+        final Runnable[] reloadStorage = new Runnable[1];
+        reloadStorage[0] = () -> {
+            storageBox.removeAllViews();
+            storageBox.addView(ui.text("扫描中…", 11.5f, M3.ON_SURFACE_VARIANT, false));
+            new Thread(() -> {
+                java.util.List<SNode> t = buildStorageTree(act, sizeCache);
+                long dataS = 0, cacheS = 0;
+                if (t.size() >= 3) {
+                    dataS = t.get(0).size + t.get(1).size;
+                    cacheS = t.get(2).size;
+                }
+                final long fd = dataS;
+                final long fc = cacheS;
+                final java.util.List<SNode> ft = t;
+                act.runOnUiThread(() -> {
+                    treeRef[0] = ft;
+                    overview.setText("总占用 " + human(fd + fc) + "    缓存 " + human(fc)
+                            + " · 数据 " + human(fd));
+                    renderStorage[0].run();
+                });
+            }, "magpie-storage-scan").start();
+        };
+        TextView delBtn = ui.pill("删除选中（0 项，共 0 B）", M3.PRIMARY, M3.ON_PRIMARY);
+        delBtn.setPadding(ui.dp(16), ui.dp(9), ui.dp(16), ui.dp(9));
+        delBtn.setLayoutParams(ui.matchWrap(10));
+        delBtnRef[0] = delBtn;
+        root.addView(delBtn);
+        delBtn.setOnClickListener(v -> {
+            java.util.List<SNode> sel = new java.util.ArrayList<>();
+            boolean[] bak = {false};
+            collectSelected(treeRef[0], sel, false, bak);
+            if (sel.isEmpty()) {
+                android.widget.Toast.makeText(act, "先勾选要删除的项",
+                        android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            long total = 0;
+            for (SNode n : sel) {
+                total += n.size;
+            }
+            String msg = "将删除 " + sel.size() + " 项，共 " + human(total)
+                    + "，不可恢复（账号配置不在其中）。"
+                    + (bak[0] ? "\n\n含 magpie.bak：删了就少一个内核回滚点。" : "");
+            AlertDialog dd = new AlertDialog.Builder(act)
+                    .setTitle("删除选中")
+                    .setMessage(msg)
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("删除", (d, w) -> new Thread(() -> {
+                        long freed = 0;
+                        int n = 0;
+                        for (SNode node : sel) {
+                            freed += deleteNode(node.file);
+                            n++;
+                        }
+                        final long ff = freed;
+                        final int fn = n;
+                        act.runOnUiThread(() -> {
+                            android.widget.Toast.makeText(act,
+                                    "已删除 " + fn + " 项，释放 " + human(ff),
+                                    android.widget.Toast.LENGTH_LONG).show();
+                            sizeCache.clear();
+                            reloadStorage[0].run();
+                        });
+                    }, "magpie-storage-del").start())
+                    .create();
+            styleDialog(act, ui, dd);
+            dd.show();
+        });
+        reloadStorageRef[0] = reloadStorage[0];
+        reloadStorage[0].run();
+
         // ---- 定时清理 ----
         root.addView(ui.groupTitle(R.drawable.ic_clock, "定时清理"));
         final android.widget.TextView autoHint = ui.text("", 11.5f,
@@ -475,7 +578,7 @@ final class CacheCleaner {
         LinearLayout autoRow = ui.row();
         final android.widget.Switch autoSw = new android.widget.Switch(act);
         autoSw.setText("开启定时清理");
-        autoSw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        autoSw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13.5f));
         autoSw.setTextColor(ui.col(M3.ON_SURFACE));
         autoSw.setChecked(intervalDays(act) > 0);
         autoRow.addView(autoSw, ui.weight(1));
@@ -489,7 +592,7 @@ final class CacheCleaner {
             input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
             input.setHint("天数（1-90）");
             input.setText(String.valueOf(Math.max(1, intervalDays(act))));
-            input.setTextSize(13f);
+            input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
             AlertDialog dd = new AlertDialog.Builder(act)
                     .setTitle("自动清理间隔（天）")
                     .setView(input)
@@ -583,7 +686,7 @@ final class CacheCleaner {
             }, "magpie-cache-scan").start();
         };
 
-        refresh.setOnClickListener(v -> loadRef[0].run());
+        refresh.setOnClickListener(v -> { loadRef[0].run(); if (reloadStorageRef[0] != null) reloadStorageRef[0].run(); });
         loadRef[0].run();
 
         clean.setOnClickListener(v -> {
@@ -1031,6 +1134,221 @@ final class CacheCleaner {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    // ==================================================================
+    // 存储分析：目录树扫描 / 保护名单 / 删除
+    // ==================================================================
+
+    private static final class SNode {
+        final java.io.File file;
+        final String name;
+        final String rel;
+        final boolean dir;
+        final boolean prot;
+        long size;
+        boolean expanded;
+        boolean selected;
+        final java.util.List<SNode> children = new java.util.ArrayList<>();
+
+        SNode(java.io.File f, String name, String rel, boolean dir, boolean prot) {
+            this.file = f;
+            this.name = name;
+            this.rel = rel;
+            this.dir = dir;
+            this.prot = prot;
+        }
+    }
+
+    /** 保护名单：账号/配置/内核，禁止删除。 */
+    private static boolean isProtected(Context ctx, java.io.File f) {
+        try {
+            String abs = f.getAbsolutePath();
+            java.io.File data = GatewayService.dataDir(ctx).getAbsoluteFile();
+            String dp = data.getAbsolutePath();
+            if (abs.equals(dp) || abs.startsWith(dp + java.io.File.separator)) {
+                String rel = abs.substring(dp.length() + 1);
+                String base = f.getName();
+                if (base.equals("plugin-auth.json") || base.startsWith("plugin-auth.json.")) return true;
+                if (base.startsWith("logins.json")) return true;
+                if (base.startsWith("providers.json")) return true;
+                if (base.startsWith("settings.json")) return true;
+                if (base.startsWith("plugins.json")) return true;
+                if (base.startsWith("plugins.yml")) return true;
+                if (base.startsWith("caller-keys.json")) return true;
+                if (base.equals("redact.key")) return true;
+                if (base.equals("usage.jsonl")) return true;
+                if (base.equals("quota-history.json")) return true;
+                if (base.equals("affinity.json")) return true;
+                if (base.equals("plugin-providers.json")) return true;
+                if (base.equals("plugins-local")) return true;
+            }
+            java.io.File root = GatewayService.rootDir(ctx).getAbsoluteFile();
+            String rp = root.getAbsolutePath();
+            if (abs.equals(new java.io.File(root, "magpie").getAbsolutePath())) return true;
+            // magpie.bak 允许删除（删前单独二次确认，见删除逻辑），不列入保护
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 递归算体积（千进制显示用 human），带文件数预算防卡。 */
+    private static long computeSize(java.io.File f, java.util.Map<String, Long> cache, int[] budget) {
+        if (f == null || !f.exists()) return 0;
+        String key = f.getAbsolutePath();
+        Long c = cache.get(key);
+        if (c != null) return c;
+        if (budget[0] <= 0) return 0;
+        long total = 0;
+        try {
+            if (f.isFile()) {
+                total = f.length();
+            } else {
+                java.io.File[] kids = f.listFiles();
+                if (kids != null) {
+                    for (java.io.File k : kids) {
+                        if (budget[0]-- <= 0) break;
+                        total += computeSize(k, cache, budget);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        cache.put(key, total);
+        return total;
+    }
+
+    private static SNode buildNode(Context ctx, java.io.File f, String name, String rel,
+                                   int depth, int maxDepth, java.util.Map<String, Long> cache,
+                                   int[] budget) {
+        boolean dir = f.isDirectory();
+        SNode n = new SNode(f, name, rel, dir, isProtected(ctx, f));
+        if (dir && depth < maxDepth) {
+            java.io.File[] kids = f.listFiles();
+            if (kids != null) {
+                java.util.Arrays.sort(kids, (a, b) -> {
+                    boolean ad = a.isDirectory(), bd = b.isDirectory();
+                    if (ad != bd) return ad ? -1 : 1;
+                    return a.getName().compareToIgnoreCase(b.getName());
+                });
+                for (java.io.File k : kids) {
+                    if (budget[0] <= 0) break;
+                    n.children.add(buildNode(ctx, k, k.getName(), rel + "/" + k.getName(),
+                            depth + 1, maxDepth, cache, budget));
+                }
+            }
+        }
+        n.size = computeSize(f, cache, budget);
+        return n;
+    }
+
+    private static java.util.List<SNode> buildStorageTree(Context ctx, java.util.Map<String, Long> cache) {
+        java.util.List<SNode> roots = new java.util.ArrayList<>();
+        try {
+            int[] b1 = {20000};
+            roots.add(buildNode(ctx, GatewayService.dataDir(ctx), "magpie 数据", "magpie/data",
+                    0, 3, cache, b1));
+            int[] b2 = {20000};
+            roots.add(buildNode(ctx, GatewayService.homeDir(ctx), "Agent 工作目录", "home",
+                    0, 2, cache, b2));
+            int[] b3 = {20000};
+            roots.add(buildNode(ctx, ctx.getCacheDir(), "App 缓存", "cache", 0, 3, cache, b3));
+        } catch (Throwable t) {
+            AppTrace.add("ui", "storage scan !! " + t.getClass().getSimpleName());
+        }
+        return roots;
+    }
+
+    /** 递归渲染存储树（默认收起，只列第 1 层；展开的才渲染子项）。 */
+    private static void renderStorageRows(final Activity act, final Ui ui, final LinearLayout parent,
+                                          final java.util.List<SNode> nodes, final int depth,
+                                          final Runnable rerender) {
+        if (nodes == null) return;
+        for (final SNode n : nodes) {
+            try {
+                LinearLayout row = new LinearLayout(act);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.setMargins(ui.dp(depth * 12), ui.dp(2), 0, ui.dp(2));
+                row.setLayoutParams(rlp);
+
+                android.widget.CheckBox cb = new android.widget.CheckBox(act);
+                cb.setChecked(n.selected);
+                cb.setEnabled(!n.prot);
+                cb.setOnCheckedChangeListener((b, checked) -> n.selected = checked && !n.prot);
+                row.addView(cb);
+
+                if (n.dir && !n.children.isEmpty()) {
+                    TextView arrow = ui.text(n.expanded ? "\u25BE" : "\u25B8", 12,
+                            M3.ON_SURFACE_VARIANT, false);
+                    arrow.setPadding(0, 0, ui.dp(6), 0);
+                    arrow.setOnClickListener(v -> {
+                        n.expanded = !n.expanded;
+                        rerender.run();
+                    });
+                    row.addView(arrow);
+                }
+
+                LinearLayout texts = new LinearLayout(act);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                row.addView(texts, tlp);
+                TextView name = ui.text(n.name + (n.prot ? "（账号/配置，禁止删除）" : ""), 12.5f,
+                        n.prot ? M3.ON_SURFACE_VARIANT : M3.ON_SURFACE, false);
+                name.setSingleLine(true);
+                name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                texts.addView(name);
+                TextView rel = ui.text(n.rel, 10.5f, M3.ON_SURFACE_VARIANT, false);
+                rel.setSingleLine(true);
+                rel.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                texts.addView(rel);
+
+                TextView size = ui.text(human(n.size), 11.5f, M3.ON_SURFACE_VARIANT, false);
+                row.addView(size);
+
+                parent.addView(row);
+                if (n.dir && n.expanded) {
+                    renderStorageRows(act, ui, parent, n.children, depth + 1, rerender);
+                }
+            } catch (Throwable t) {
+                AppTrace.add("ui", "storage row !! " + t.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /** 收集“最上层”被勾选且未保护的文件/目录（选中父项就跳过其子项）。 */
+    private static void collectSelected(java.util.List<SNode> nodes, java.util.List<SNode> out,
+                                        boolean hasBak, boolean[] bak) {
+        if (nodes == null) return;
+        for (SNode n : nodes) {
+            if (n.selected && !n.prot) {
+                out.add(n);
+                if (n.file.getName().equals("magpie.bak")) bak[0] = true;
+            } else {
+                collectSelected(n.children, out, hasBak, bak);
+            }
+        }
+    }
+
+    private static long deleteNode(java.io.File f) {
+        if (f == null || !f.exists()) return 0;
+        long sz = 0;
+        try {
+            if (f.isDirectory()) {
+                java.io.File[] kids = f.listFiles();
+                if (kids != null) {
+                    for (java.io.File k : kids) sz += deleteNode(k);
+                }
+            } else {
+                sz = f.length();
+            }
+            f.delete();
+        } catch (Throwable ignored) {
+        }
+        return sz;
     }
 
     private static void styleDialog(Activity act, Ui ui, AlertDialog dlg) {

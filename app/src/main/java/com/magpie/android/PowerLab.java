@@ -115,7 +115,7 @@ final class PowerLab {
 
         final android.widget.Switch wsSw = new android.widget.Switch(act);
         wsSw.setText("息屏闲置后释放 CPU 唤醒锁");
-        wsSw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        wsSw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13.5f));
         wsSw.setTextColor(ui.col(M3.ON_SURFACE));
         wsSw.setChecked(Prefs.wakeSaverEnabled(act));
         root.addView(wsSw);
@@ -153,7 +153,7 @@ final class PowerLab {
             final android.widget.EditText input = new android.widget.EditText(act);
             input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
             input.setText(String.valueOf(Prefs.wakeSaverMinutes(act)));
-            input.setTextSize(13f);
+            input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
             input.setHint("分钟（1-240）");
             android.app.AlertDialog dd = new android.app.AlertDialog.Builder(act)
                     .setTitle("闲置多少分钟后释放")

@@ -195,7 +195,7 @@ final class AddProviderSheet {
 
         final EditText key = new EditText(act);
         key.setHint("sk-…");
-        key.setTextSize(13);
+        key.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13));
         key.setTypeface(android.graphics.Typeface.MONOSPACE);
         key.setGravity(Gravity.TOP | Gravity.START);
         key.setMinLines(2);
@@ -214,7 +214,7 @@ final class AddProviderSheet {
 
         final EditText nameInput = new EditText(act);
         nameInput.setHint("名字（可留空，默认 " + presetName + "）");
-        nameInput.setTextSize(13);
+        nameInput.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13));
         nameInput.setBackground(field);
         nameInput.setTextColor(ui.col(M3.ON_SURFACE));
         nameInput.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));

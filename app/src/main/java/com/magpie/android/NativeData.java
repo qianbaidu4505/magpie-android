@@ -145,13 +145,18 @@ final class NativeData {
         if (usd <= 0) {
             return "$0";
         }
+        // 全局约定：金额最多两位小数。不足一分不再写一串 0（$0.0001x 会把卡片撑爆），
+        // 直接标「<$0.01」，既简短又不失真。
         if (usd < 0.01) {
-            return String.format(Locale.US, "$%.4f", usd);
+            return "<$0.01";
         }
         if (usd < 10) {
             return String.format(Locale.US, "$%.2f", usd);
         }
-        return String.format(Locale.US, "$%.1f", usd);
+        if (usd < 1000) {
+            return String.format(Locale.US, "$%.1f", usd);
+        }
+        return String.format(Locale.US, "$%.0f", usd);
     }
 
     /** 百分比：0 到 100 的数，一位小数。 */

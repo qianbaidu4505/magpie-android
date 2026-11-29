@@ -52,6 +52,57 @@ final class Ui {
     }
 
     final float density;
+
+    // ---- 自适应缩放（第1层）：屏幕宽度 + 字体缩放双因子 ----
+    /** 设计基准宽度（dp）：所有间距/尺寸按它等比缩放。 */
+    static final float BASE_W_DP = 360f;
+    /** 缩放钳制范围：太小看不清、太大反而挤。 */
+    static final float SCALE_MIN = 0.85f, SCALE_MAX = 1.30f;
+
+    /** 屏幕适配因子（随窗口宽度）。 */
+    final float uiScale;
+    /** 字体因子（系统字体缩放 × 用户档位，钳上限）。 */
+    final float textScale;
+
+    /** 字体因子（静态版，给没有 Ui 实例的地方用）。 */
+    static float textScaleOf(Context ctx) {
+        int m = modeOf(ctx);
+        if (m > 0) {
+            return FIXED_TEXT[m];
+        }
+        float fontScale = 1f;
+        try {
+            android.content.res.Configuration cfg = ctx.getResources().getConfiguration();
+            if (cfg.fontScale > 0f) {
+                fontScale = cfg.fontScale;
+            }
+        } catch (Throwable ignored) {
+        }
+        return clampScale(fontScale * Prefs.textScaleMul(ctx));
+    }
+
+    /** 令牌字号 → 实际像素（静态版）。 */
+    static float spPxOf(Context ctx, float sp) {
+        return sp * ctx.getResources().getDisplayMetrics().density * textScaleOf(ctx);
+    }
+
+    /** 固定档位（1=小 2=适中 3=大）：布局因子 / 字体因子。 */
+    static final float[] FIXED_UI = {0f, 0.88f, 1.00f, 1.12f};
+    static final float[] FIXED_TEXT = {0f, 0.90f, 1.00f, 1.20f};
+
+    /** 固定档位时返回 >0；自适应返回 0。 */
+    static int modeOf(Context ctx) {
+        int m = Prefs.layoutMode(ctx);
+        return (m >= 1 && m <= 3) ? m : 0;
+    }
+
+    static float clampScale(float v) {
+        if (v < SCALE_MIN) {
+            return SCALE_MIN;
+        }
+        return Math.min(v, SCALE_MAX);
+    }
+
     /**
      * 当前主题的风格参数：圆角、描边、阴影、字号、网格线全从这里取。
      * 页面上任何几何常数都必须读它，别再写死数字，否则切主题会半新半旧。
@@ -64,6 +115,27 @@ final class Ui {
         this.ctx = ctx;
         this.c = M3.current(ctx);
         this.density = ctx.getResources().getDisplayMetrics().density;
+        float wDp = BASE_W_DP;
+        float fontScale = 1f;
+        try {
+            android.content.res.Configuration cfg = ctx.getResources().getConfiguration();
+            if (cfg.screenWidthDp > 0) {
+                wDp = cfg.screenWidthDp;
+            }
+            if (cfg.fontScale > 0f) {
+                fontScale = cfg.fontScale;
+            }
+        } catch (Throwable ignored) {
+        }
+        int fixedMode = modeOf(ctx);
+        if (fixedMode > 0) {
+            // 用户固定选了小/适中/大：完全按档位，不再叠加系统字体，避免又一次爆版
+            this.uiScale = FIXED_UI[fixedMode];
+            this.textScale = FIXED_TEXT[fixedMode];
+        } else {
+            this.uiScale = clampScale(wDp / BASE_W_DP);
+            this.textScale = clampScale(fontScale * Prefs.textScaleMul(ctx));
+        }
         this.style = M3.style(ctx);
         this.design = this.style.accentBorder;
     }
@@ -73,7 +145,44 @@ final class Ui {
     // ------------------------------------------------------------------
 
     int dp(float v) {
-        return Math.round(v * density);
+        return Math.round(v * density * uiScale);
+    }
+
+    /** 令牌字号 → 实际像素（给直接用 Paint / setTextSize 的地方）。
+     *  用 PX 而不是 SP，避开系统再乘一次 fontScale 的双重放大。 */
+    float spPx(float sp) {
+        return sp * density * textScale;
+    }
+
+    /**
+     * 固定字号 → 像素：**跟随屏幕尺寸，但不跟随系统字体**。
+     *
+     * <p>给导航区（顶栏 / 底栏）用。导航栏是框架不是正文，系统字体调到 2 倍时
+     * 它跟着放大只会把标题挤掉，所以这里锁住，只保留随屏幕宽度的等比。
+     */
+    float spPxFixed(float sp) {
+        return sp * density * uiScale;
+    }
+
+    static float spPxFixedOf(Context ctx, float sp) {
+        return sp * ctx.getResources().getDisplayMetrics().density * uiScaleOf(ctx);
+    }
+
+    /** 屏幕适配因子（静态版）。 */
+    static float uiScaleOf(Context ctx) {
+        int m = modeOf(ctx);
+        if (m > 0) {
+            return FIXED_UI[m];
+        }
+        float wDp = BASE_W_DP;
+        try {
+            android.content.res.Configuration cfg = ctx.getResources().getConfiguration();
+            if (cfg.screenWidthDp > 0) {
+                wDp = cfg.screenWidthDp;
+            }
+        } catch (Throwable ignored) {
+        }
+        return clampScale(wDp / BASE_W_DP);
     }
 
     int col(int role) {
@@ -379,6 +488,11 @@ final class Ui {
         return textColor(s, sp, c[role], bold);
     }
 
+    /** 导航区专用：字号不跟系统字体（顶栏/底栏）。 */
+    TextView textFixed(String s, float sp, int role, boolean bold) {
+        return textColor0(s, sp, c[role], bold, true);
+    }
+
     /**
      * 按直接的 ARGB 值造字。
      *
@@ -387,9 +501,13 @@ final class Ui {
      * 任何已经算出来的颜色都走这个方法。
      */
     TextView textColor(String s, float sp, int argb, boolean bold) {
+        return textColor0(s, sp, argb, bold, false);
+    }
+
+    private TextView textColor0(String s, float sp, int argb, boolean bold, boolean fixed) {
         TextView t = new TextView(ctx);
         t.setText(s == null ? "" : s);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, fixed ? spPxFixed(sp) : spPx(sp));
         t.setTextColor(argb);
         if (bold) {
             t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
@@ -408,6 +526,15 @@ final class Ui {
         TextView t = text(s, style.bigNum, M3.ON_SURFACE, true);
         t.setSingleLine(true);
         t.setMaxLines(1);
+        // 第3层：长数字自动缩字号，而不是截断成「14.6…」
+        try {
+            // 用 PX：SP 单位会被系统再乘一次 fontScale，等于放大两次
+            int minPx = Math.round(spPx(14f));
+            int maxPx = Math.max(minPx + 1, Math.round(spPx(style.bigNum)));
+            t.setAutoSizeTextTypeUniformWithConfiguration(
+                    minPx, maxPx, 1, TypedValue.COMPLEX_UNIT_PX);
+        } catch (Throwable ignored) {
+        }
         if (style.monoNum) {
             t.setFontFeatureSettings("tnum");
         }

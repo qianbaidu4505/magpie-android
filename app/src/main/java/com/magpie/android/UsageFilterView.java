@@ -92,6 +92,17 @@ final class UsageFilterView {
         View model = dropdown(host, ui, "选择模型", modelAllLabel,
                 curModel, modelOptions, onModel);
 
+        // 第2层降级：字体放大后两个下拉并排装不下，改成上下两行
+        if (ui.textScale > 1.2f) {
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.addView(prov, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams mlp2 = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mlp2.topMargin = ui.dp(6);
+            row.addView(model, mlp2);
+            return row;
+        }
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         plp.rightMargin = ui.dp(8);

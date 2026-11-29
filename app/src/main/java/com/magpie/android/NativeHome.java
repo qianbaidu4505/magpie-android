@@ -462,15 +462,37 @@ public class NativeHome extends Activity {
         av.setColor(ui.col(M3.PRIMARY_CONTAINER));
         avatar.setBackground(av);
         header.addView(avatar, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
+        // 长按喜鹊图标：自定义顶栏显示哪些胶囊
+        avatar.setClickable(true);
+        avatar.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                TopBarSheet.show(NativeHome.this, ui);
+                return true;
+            }
+        });
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
+        // 标题优先：WRAP 占位（不被压扁），但限制最大宽度防止极端情况溢出。
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.leftMargin = ui.dp(10);
+        tlp.rightMargin = ui.dp(6);
         header.addView(titles, tlp);
+        // 弹性空隙：把右侧胶囊推到最右（标题不再吃 weight，靠它顶位）
+        header.addView(new View(this), new LinearLayout.LayoutParams(0,
+                ui.dp(1), 1f));
 
-        TextView title = ui.text("Magpie", 18, M3.ON_SURFACE, true);
+        TextView title = ui.textFixed("Magpie", 18, M3.ON_SURFACE, true);
+        // 大字体/窄屏时宁可省略号，也不逐字换行
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        try {
+            int sw = getResources().getDisplayMetrics().widthPixels;
+            title.setMaxWidth(Math.round(sw * 0.42f));
+        } catch (Throwable ignored) {
+        }
         titles.addView(title);
 
         LinearLayout stateRow = ui.row();
@@ -478,17 +500,30 @@ public class NativeHome extends Activity {
         stateDot = new View(this);
         stateDot.setBackgroundResource(R.drawable.dot_off);
         stateRow.addView(stateDot, new LinearLayout.LayoutParams(ui.dp(8), ui.dp(8)));
-        stateText = ui.text(getString(R.string.header_starting), 12, M3.ON_SURFACE_VARIANT, false);
+        stateText = ui.textFixed(getString(R.string.header_starting), 12,
+                M3.ON_SURFACE_VARIANT, false);
+        stateText.setSingleLine(true);
         LinearLayout.LayoutParams slp = ui.wrap();
         slp.leftMargin = ui.dp(6);
         stateRow.addView(stateText, slp);
         titles.addView(stateRow);
 
-        gwPill = ui.text("", 11.5f, M3.ON_SURFACE_VARIANT, false);
+        gwPill = ui.textFixed("", 11.5f, M3.ON_SURFACE_VARIANT, false);
         gwPill.setBackground(ui.glowStroke(ui.col(M3.SURFACE),
                 999, ui.col(M3.OUTLINE_VARIANT), 1));
         gwPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
         gwPill.setGravity(Gravity.CENTER);
+        gwPill.setSingleLine(true);
+        gwPill.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        gwPill.setMaxWidth(ui.dp(150));
+        try {
+            gwPill.setAutoSizeTextTypeUniformWithConfiguration(
+                    Math.round(Ui.spPxFixedOf(this, 9f)),
+                    Math.round(Ui.spPxFixedOf(this, 11.5f)), 1,
+                    android.util.TypedValue.COMPLEX_UNIT_PX);
+        } catch (Throwable ignored) {
+        }
+        gwPill.setVisibility(android.view.View.VISIBLE);
         gwPill.setOnClickListener(v -> showGatewayDialog());
         gwPill.setOnLongClickListener(v -> {
             openWebUi();
@@ -496,11 +531,13 @@ public class NativeHome extends Activity {
         });
         LinearLayout.LayoutParams glp = ui.wrap();
         glp.rightMargin = ui.dp(4);
-        header.addView(gwPill, glp);
+        if (Prefs.topbarOn(this, Prefs.TOP_ADDR)) {
+            header.addView(gwPill, glp);
+        }
 
         // 中间的「插件」胶囊：和「局域网」同一套样式，点一下直接开网页的
         // 插件页（插件安装、登录、开关都在那里，原生做不完）。
-        pluginPill = ui.text("插件", 11.5f, M3.ON_SECONDARY_CONTAINER, false);
+        pluginPill = ui.textFixed("插件", 11.5f, M3.ON_SECONDARY_CONTAINER, false);
         pluginPill.setBackground(ui.glowStroke(ui.col(M3.SECONDARY_CONTAINER),
                 999, ui.col(M3.SECONDARY_CONTAINER), 0));
         pluginPill.setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5));
@@ -508,9 +545,11 @@ public class NativeHome extends Activity {
         pluginPill.setOnClickListener(v -> openWebView("plugins"));
         LinearLayout.LayoutParams plp = ui.wrap();
         plp.rightMargin = ui.dp(4);
-        header.addView(pluginPill, plp);
+        if (Prefs.topbarOn(this, Prefs.TOP_PLUGIN)) {
+            header.addView(pluginPill, plp);
+        }
 
-        lanPill = ui.text("", 11.5f, M3.ON_SECONDARY_CONTAINER, false);
+        lanPill = ui.textFixed("", 11.5f, M3.ON_SECONDARY_CONTAINER, false);
         lanPill.setBackground(ui.glowStroke(ui.col(M3.SECONDARY_CONTAINER),
                 999, ui.col(M3.SECONDARY_CONTAINER), 0));
         lanPill.setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5));
@@ -518,9 +557,25 @@ public class NativeHome extends Activity {
         lanPill.setOnClickListener(v -> showLanDialog());
         LinearLayout.LayoutParams llp = ui.wrap();
         llp.rightMargin = ui.dp(2);
-        header.addView(lanPill, llp);
+        if (Prefs.topbarOn(this, Prefs.TOP_LAN)) {
+            header.addView(lanPill, llp);
+        }
 
-        TextView menu = ui.text("\u22EE", 20, M3.ON_SURFACE_VARIANT, true);
+        // 「控制后台」胶囊（默认隐藏，用户可在长按图标里打开）
+        if (Prefs.topbarOn(this, Prefs.TOP_CONSOLE)) {
+            TextView consolePill = ui.textFixed("控制后台", 11.5f,
+                    M3.ON_SECONDARY_CONTAINER, false);
+            consolePill.setBackground(ui.glowStroke(ui.col(M3.SECONDARY_CONTAINER),
+                    999, ui.col(M3.SECONDARY_CONTAINER), 0));
+            consolePill.setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5));
+            consolePill.setGravity(Gravity.CENTER);
+            consolePill.setOnClickListener(v -> openWebUi());
+            LinearLayout.LayoutParams clp = ui.wrap();
+            clp.rightMargin = ui.dp(2);
+            header.addView(consolePill, clp);
+        }
+
+        TextView menu = ui.textFixed("\u22EE", 20, M3.ON_SURFACE_VARIANT, true);
         menu.setGravity(Gravity.CENTER);
         menu.setBackgroundResource(selectableItemBackground());
         menu.setOnClickListener(v -> showMenu());
@@ -621,7 +676,7 @@ public class NativeHome extends Activity {
             android.widget.ImageView glyph = ui.icon(glyphs[i], M3.ON_SURFACE_VARIANT, 22);
             item.addView(glyph);
 
-            TextView t = ui.text(names[i], 11.5f, M3.ON_SURFACE_VARIANT, true);
+            TextView t = ui.textFixed(names[i], 11.5f, M3.ON_SURFACE_VARIANT, true);
             t.setGravity(Gravity.CENTER);
             t.setIncludeFontPadding(false);
             LinearLayout.LayoutParams tlp = ui.wrap();
@@ -839,9 +894,11 @@ public class NativeHome extends Activity {
         }
 
         String gw = Prefs.browserHost(this) + ":" + GatewayService.gatewayPort(this);
-        if (force || !gw.equals(headerGw)) {
-            headerGw = gw;
-            gwPill.setText(gw);
+        // 精简模式只显示「网关」两个字；否则显示完整地址（窄屏靠 autoSize 缩字号）
+        String gwShow = Prefs.topbarOn(this, Prefs.TOP_COMPACT) ? "网关" : gw;
+        if (force || !gwShow.equals(headerGw)) {
+            headerGw = gwShow;
+            gwPill.setText(gwShow);
         }
         String lan = Prefs.lan(this) ? "局域网" : "本机";
         if (force || !lan.equals(headerLan)) {
@@ -871,10 +928,12 @@ public class NativeHome extends Activity {
         // 第一组就是「打开控制后台」——最常用的一条，压在最上面，不用翻。
         final String[] groups = {"控制台", "网关", "插件", "更新", "其他"};
         final String[][] titles = {
-                {"赞赏作者", "打开控制后台", "界面主题", "错误诊断", "AI 排查端口"},
+                {"赞赏作者", "打开控制后台", "界面主题", "错误诊断", "AI 排查端口",
+                        "布局/字体大小"},
                 {"重启网关", "悬浮球保活", "查看日志", "复制网关地址", "省电策略实验室",
-                        "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）"},
-                {"导入本地插件", "粘贴 Marvis 登录回调", "文件管理器", "缓存清理"},
+                        "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）",
+                        "签到状态检查"},
+                {"导入本地插件", "粘贴 Marvis 登录回调", "文件管理器", "存储分析"},
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
                 {"复制网页登录链接", "用浏览器打开", "设置", "关于"},
         };
@@ -883,6 +942,7 @@ public class NativeHome extends Activity {
                         "magpie 自己的完整网页界面：插件、脱敏、同步备份都在这里",
                         "原版 / 玻璃 / 终端 / 墨 四套观感，选完立刻生效",
                         "收集全局现场：日志、插件加载错误、流量归属、外部连接、进程资源，发作者排查",
+                        "整站布局与字号：小 / 适中 / 大 / 自适应，选完立刻生效",
                         "本机开一个诊断端口，手机上的 AI 软件或电脑都能直接连上来查"},
                 {"先停再起，改过密钥或配置后用得上",
                         "设了无限制仍被系统掐断？加个悬浮球通常就不断了（图标/大小可调）",
@@ -890,7 +950,8 @@ public class NativeHome extends Activity {
                         "诊断后台被冻结的原因，可一键设无限制（需 root）",
                         "给 Antigravity 供应商装 CLI（下载约65MB，约 200MB 磁盘占用）；装好后去供应商页点重试登录",
                         "把当前的 k 锁住，之后不会自动变化（清除 App 数据除外）；用于固定网页访问链接",
-                        "开启后，最近任务里看不到 magpie，防手滑划掉；想回 App 从桌面图标进"},
+                        "开启后，最近任务里看不到 magpie，防手滑划掉；想回 App 从桌面图标进",
+                        "看今天谁还没签，一点补签"},
                 {"从手机存储选文件夹，拷进沙箱并交给 magpie",
                         "浏览器里登录完，把地址栏整条 URL 贴进来",
                         "浏览、导入、删除、复制 magpie HOME 目录里的文件",
@@ -906,11 +967,11 @@ public class NativeHome extends Activity {
                 // 控制台：赞赏 / 控制后台 / 界面主题 / 错误诊断 / AI 排查端口
                 {R.drawable.ic_hand_heart, R.drawable.ic_monitor_cog,
                         R.drawable.ic_layout_dashboard, R.drawable.ic_stethoscope,
-                        R.drawable.ic_bot},
+                        R.drawable.ic_bot, R.drawable.ic_layout_dashboard},
                 // 网关：重启 / 悬浮球 / 日志 / 复制地址 / 省电实验室 / 安装 Antigravity CLI / 固定K
                 {R.drawable.ic_rotate_cw, R.drawable.ic_aperture,
                         R.drawable.ic_file_text, R.drawable.ic_copy, R.drawable.ic_flask_conical,
-                        R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture},
+                        R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture, R.drawable.ic_check},
                 // 插件：导入 / 粘贴回调 / 文件管理器 / 缓存清理
                 {R.drawable.ic_folder, R.drawable.ic_link, R.drawable.ic_folder_open,
                         R.drawable.ic_trash_2},
@@ -1094,6 +1155,9 @@ public class NativeHome extends Activity {
                     case 3:
                         confirmAndDiagnose();
                         break;
+                    case 5:
+                        LayoutScaleSheet.show(this, ui);
+                        break;
                     default:
                         showDiagPort();
                         break;
@@ -1127,6 +1191,9 @@ public class NativeHome extends Activity {
                         break;
                     case 7:
                         toggleHideRecents();
+                        break;
+                    case 8:
+                        CheckinPanel.show(this);
                         break;
                     default:
                         PowerLab.show(this, ui);
@@ -1544,7 +1611,7 @@ public class NativeHome extends Activity {
         ScrollView sc = new ScrollView(this);
         TextView t = new TextView(this);
         t.setText(log);
-        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(11.5f));
         t.setTypeface(android.graphics.Typeface.MONOSPACE);
         t.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
         int p = ui.dp(16);
@@ -1784,7 +1851,7 @@ public class NativeHome extends Activity {
         // 地址卡片
         TextView addrBox = new TextView(this);
         addrBox.setText(addr);
-        addrBox.setTextSize(11);
+        addrBox.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(11));
         addrBox.setTypeface(android.graphics.Typeface.MONOSPACE);
         addrBox.setTextColor(ui.col(M3.ON_SURFACE));
         GradientDrawable ab = ui.round(ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12);

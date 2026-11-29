@@ -53,7 +53,7 @@ final class ReportIssue {
 
         final EditText input = new EditText(act);
         input.setHint("例如：全面屏上账号编辑弹窗文字被截断");
-        input.setTextSize(13f);
+        input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
         input.setMinLines(3);
         input.setMaxLines(6);
         input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);

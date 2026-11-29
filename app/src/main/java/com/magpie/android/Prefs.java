@@ -498,6 +498,57 @@ public final class Prefs {
         sp(ctx).edit().putBoolean("monet", on).apply();
     }
 
+    // ---- 顶栏元素开关（位掩码）----
+    /** 1=网关地址 2=插件 4=局域网 8=控制后台 16=精简网关(地址显示「网关」)。默认 7=地址+插件+局域网 */
+    public static final int TOP_ADDR = 1, TOP_PLUGIN = 2, TOP_LAN = 4,
+            TOP_CONSOLE = 8, TOP_COMPACT = 16;
+
+    public static int topbarMask(Context ctx) {
+        return sp(ctx).getInt("topbarMask", TOP_ADDR | TOP_PLUGIN | TOP_LAN);
+    }
+
+    public static boolean topbarOn(Context ctx, int bit) {
+        return (topbarMask(ctx) & bit) != 0;
+    }
+
+    public static void setTopbarMask(Context ctx, int mask) {
+        sp(ctx).edit().putInt("topbarMask", mask).apply();
+    }
+
+    public static void toggleTopbar(Context ctx, int bit) {
+        setTopbarMask(ctx, topbarMask(ctx) ^ bit);
+    }
+
+    // ---- 布局/字体档位：0=自适应(默认) 1=小 2=适中 3=大 ----
+    public static int layoutMode(Context ctx) {
+        int i = sp(ctx).getInt("uiLayoutMode", 0);
+        return Math.max(0, Math.min(3, i));
+    }
+
+    public static void setLayoutMode(Context ctx, int i) {
+        sp(ctx).edit().putInt("uiLayoutMode", Math.max(0, Math.min(3, i))).apply();
+    }
+
+    // ---- 界面字号档位（0=跟随系统，1..4 为额外倍率） ----
+    /** 用户选的界面字号档位倍率；跟随系统时返回 1.0。 */
+    public static float textScaleMul(Context ctx) {
+        int i = sp(ctx).getInt("uiTextScale", 0);
+        if (i <= 0) {
+            return 1f;
+        }
+        float[] m = {1f, 0.92f, 1.08f, 1.18f, 1.28f};
+        return m[Math.min(i, m.length - 1)];
+    }
+
+    public static int textScaleIndex(Context ctx) {
+        int i = sp(ctx).getInt("uiTextScale", 0);
+        return Math.max(0, Math.min(4, i));
+    }
+
+    public static void setTextScaleIndex(Context ctx, int i) {
+        sp(ctx).edit().putInt("uiTextScale", Math.max(0, Math.min(4, i))).apply();
+    }
+
     /** 主题种子色索引（0..7，对应 M3.SEEDS）。 */
     public static int seed(Context ctx) {
         int i = sp(ctx).getInt("seed", 0);

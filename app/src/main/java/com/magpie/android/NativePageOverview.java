@@ -454,8 +454,9 @@ final class NativePageOverview extends NativePage {
 
         // ---- 第二行：费用 | 缓存命中率 ----
         LinearLayout row2 = ui.row();
-        String costText = (unpriced > 0 ? "≈ " : "") + NativeData.cost(cost)
-                + (unpriced > 0 ? "+" : "");
+        String costStr = NativeData.cost(cost);
+        // 「<$0.01」本身已经表示约等，不再叠 ≈；未计价次数在副文里说，数字后不加「+」
+        String costText = (unpriced > 0 && !costStr.startsWith("<") ? "≈ " : "") + costStr;
         LinearLayout costCell = cell("费用", costText, null, null, null,
                 M3.TERTIARY, 1f, true);
         if (unpriced > 0) {
@@ -553,8 +554,9 @@ final class NativePageOverview extends NativePage {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r2lp.bottomMargin = ui.dp(10);
         row2.setLayoutParams(r2lp);
-        String costText = (unpriced > 0 ? "≈ " : "") + NativeData.cost(cost)
-                + (unpriced > 0 ? "+" : "");
+        String costStr = NativeData.cost(cost);
+        // 「<$0.01」本身已经表示约等，不再叠 ≈；未计价次数在副文里说，数字后不加「+」
+        String costText = (unpriced > 0 && !costStr.startsWith("<") ? "≈ " : "") + costStr;
         row2.addView(designCell("费用", costText,
                 unpriced > 0 ? unpriced + " 次调用未计价" : "模型调用费用"), designCellLp());
 
@@ -643,11 +645,23 @@ final class NativePageOverview extends NativePage {
         } catch (Throwable ignored) {
         }
         numRow.addView(v, ui.weight(1));
+        // 流量角标：贴在大数字右侧、垂直居中，不额外占高度
+        if (corner != null && !corner.isEmpty()) {
+            TextView cv = ui.text(corner, SIDE_CORNER_SP, M3.ON_SURFACE_VARIANT, false);
+            cv.setMaxLines(2);
+            cv.setLineSpacing(ui.dp(1), 1f);
+            cv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            cv.setSingleLine(false);
+            LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp2.leftMargin = ui.dp(6);
+            numRow.addView(cv, clp2);
+        }
         LinearLayout.LayoutParams nrlp = ui.matchWrap(6);
         box.addView(numRow, nrlp);
 
         TextView s = new TextView(host);
-        s.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        s.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(11.5f));
         s.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
         s.setText(sub);
         s.setLineSpacing(ui.dp(2), 1f);
@@ -655,25 +669,10 @@ final class NativePageOverview extends NativePage {
         s.setMaxLines(3);
         s.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
-        if (corner != null && !corner.isEmpty()) {
-            // FrameLayout 叠放：副文占满整宽各行不被挤断；流量浮在右下角，对齐最下两行
-            android.widget.FrameLayout fl = new android.widget.FrameLayout(host);
-            fl.addView(s, new android.widget.FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            TextView cv = ui.text(corner, 11, M3.ON_SURFACE_VARIANT, false);
-            cv.setMaxLines(2);
-            cv.setLineSpacing(ui.dp(2), 1f);
-            cv.setGravity(Gravity.END);
-            android.widget.FrameLayout.LayoutParams clp = new android.widget.FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM | Gravity.END);
-            clp.rightMargin = 0;
-            clp.bottomMargin = 0;
-            fl.addView(cv, clp);
-            box.addView(fl, ui.matchWrap(0));
-        } else {
-            box.addView(s);
-        }
+        // 副文只放副文。流量挪到「大数字那一行」的右侧（见上面的 numRow）：
+        // 数字行本来就高（约 40sp），塞两行 10sp 流量不会增加任何高度，
+        // 从此不再出现「卡片被流量拉长」的问题。
+        box.addView(s);
         return box;
     }
 
@@ -736,7 +735,74 @@ final class NativePageOverview extends NativePage {
         if (upBytes + downBytes <= 0) {
             return null;
         }
-        return "↑ " + NativeData.bytes(upBytes) + "\n↓ " + NativeData.bytes(downBytes);
+        // D：紧凑写法（↑2.1G / ↓157K），比「↑ 2.1 GB」短一半，并排也不容易撞
+        return "↑" + compactBytes(upBytes) + "\n↓" + compactBytes(downBytes);
+    }
+
+    /** 1024 进制紧凑字节：2.1G / 157K / 44M */
+    private static String compactBytes(long b) {
+        if (b <= 0) {
+            return "0";
+        }
+        String[] u = {"B", "K", "M", "G", "T"};
+        double v = b;
+        int i = 0;
+        while (v >= 1024 && i < u.length - 1) {
+            v /= 1024;
+            i++;
+        }
+        String s;
+        if (i == 0) {
+            return String.valueOf((long) v);
+        } else if (v >= 10) {
+            s = String.format(java.util.Locale.US, "%.0f", v);
+        } else {
+            s = String.format(java.util.Locale.US, "%.1f", v);
+        }
+        if (s.endsWith(".0")) {
+            s = s.substring(0, s.length() - 2);
+        }
+        return s + u[i];
+    }
+
+    /**
+     * B：按「真实文字宽度」判断副文与流量能否并排。
+     *
+     * <p>之前用「字体倍率 > 1.1」猜的，窄屏但字体正常时猜错 → 重叠。
+     * 这里直接量：副文最长行 + 流量最宽行 + 间距，是否放得进卡片内宽。
+     * 量不准就返回 false（竖排），安全优先。
+     */
+    /** 并排时副文/流量的字号（比竖排小一号，换来不额外占行）。 */
+    private static final float SIDE_SUB_SP = 10.5f, SIDE_CORNER_SP = 10f;
+
+    private boolean canSideBySide(CharSequence sub, String corner) {
+        try {
+            int screenW = host.getResources().getDisplayMetrics().widthPixels;
+            // 2 列网格：屏宽 - grid 左右 14dp - 卡间距 10dp，再减卡内左右 18dp
+            int inner = (screenW - ui.dp(14) * 2 - ui.dp(10)) / 2 - ui.dp(18) * 2;
+            if (inner <= 0) {
+                return false;
+            }
+            android.graphics.Paint p = new android.graphics.Paint();
+            // 并排时会用 10.5sp/10sp，这里按同字号量，避免「能放却判成放不下」
+            p.setTextSize(ui.spPx(SIDE_SUB_SP));
+            float maxSub = 0f;
+            if (sub != null) {
+                String[] ls = sub.toString().split("\n");
+                for (int i = 0; i < ls.length; i++) {
+                    maxSub = Math.max(maxSub, p.measureText(ls[i]));
+                }
+            }
+            p.setTextSize(ui.spPx(SIDE_CORNER_SP));
+            float cw = 0f;
+            String[] cs = corner.split("\n");
+            for (int i = 0; i < cs.length; i++) {
+                cw = Math.max(cw, p.measureText(cs[i]));
+            }
+            return maxSub + cw + ui.dp(4) <= inner;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** 「输入 1.1M · 输出 246K · 缓存 90M」那一行。 */

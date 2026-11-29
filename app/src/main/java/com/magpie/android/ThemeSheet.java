@@ -166,7 +166,7 @@ final class ThemeSheet {
                 on ? M3.PRIMARY : M3.ON_SURFACE, true));
         if (on) {
             TextView badge = ui.pill("使用中", M3.PRIMARY_CONTAINER, M3.ON_PRIMARY_CONTAINER);
-            badge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10f);
+            badge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(10f));
             badge.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
             LinearLayout.LayoutParams blp = ui.wrap();
             blp.leftMargin = ui.dp(7);
@@ -229,7 +229,7 @@ final class ThemeSheet {
 
         TextView num = new TextView(act);
         num.setText("93.6");
-        num.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f);
+        num.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
         num.setTextColor(t[M3.ON_SURFACE]);
         num.setIncludeFontPadding(false);
         num.setTypeface(num.getTypeface(), android.graphics.Typeface.BOLD);

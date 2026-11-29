@@ -133,7 +133,7 @@ final class FileManager {
         mk.setOnClickListener(v -> {
             final EditText input = new EditText(act);
             input.setHint("文件夹名");
-            input.setTextSize(13f);
+            input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
             input.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12,
                     ui.col(M3.OUTLINE_VARIANT), 1));
             input.setTextColor(ui.col(M3.ON_SURFACE));
@@ -374,7 +374,7 @@ final class FileManager {
         final EditText input = new EditText(act);
         input.setText(f.getName());
         input.setSelectAllOnFocus(true);
-        input.setTextSize(13f);
+        input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
         input.setTextColor(ui.col(M3.ON_SURFACE));
         int p = ui.dp(12);
         input.setPadding(p, p, p, p);

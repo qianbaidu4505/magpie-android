@@ -490,7 +490,7 @@ final class CtxSheet {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setTypeface(android.graphics.Typeface.create(
                         android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD));
-                paint.setTextSize(ui.dp(11));
+                paint.setTextSize(Ui.spPxOf(act, 11f));
                 paint.setColor(t.free ? ui.col(M3.ON_SURFACE_VARIANT)
                         : mix(color, ui.col(M3.ON_SURFACE), 0.62f));
                 canvas.save();
@@ -499,7 +499,7 @@ final class CtxSheet {
                 canvas.drawText(name, l + inset, top + ui.dp(16), paint);
                 if (t.h >= ui.dp(50)) {
                     paint.setTypeface(android.graphics.Typeface.DEFAULT);
-                    paint.setTextSize(ui.dp(10));
+                    paint.setTextSize(Ui.spPxOf(act, 10f));
                     paint.setColor(ui.col(M3.ON_SURFACE_VARIANT));
                     String value = NativeData.tokens(t.tokens);
                     if (t.free && window > 0) {
