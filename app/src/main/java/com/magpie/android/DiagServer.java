@@ -45,6 +45,9 @@ public final class DiagServer {
 
     private static volatile DiagServer current;
 
+    /** 当前可见 Activity（由 NativeHome / MainActivity 在 onCreate/onResume 登记），供 /views 抓视图树。 */
+    public static volatile android.app.Activity currentActivity;
+
     private final ServerSocket server;
     private final int port;
     private final AtomicBoolean running = new AtomicBoolean(true);
@@ -199,8 +202,11 @@ public final class DiagServer {
                 case "/system":
                     send(c, 200, systemJson());
                     break;
+                case "/views":
+                    send(c, 200, viewsJson("1".equals(query(path, "all"))));
+                    break;
                 case "/pack":
-                    send(c, 200, packJson());
+                    send(c, 200, packJson("1".equals(query(path, "views"))));
                     break;
                 default:
                     send(c, 404, indexJson());
@@ -331,7 +337,8 @@ public final class DiagServer {
                 lines.put(l);
             }
             return new JSONObject().put("lines", lines.length())
-                    .put("log", lines).toString();
+                    .put("log", lines)
+                    .put("apptrace", AppTrace.dump()).toString();
         } catch (Exception e) {
             return "{\"error\":\"" + DiagnosticsPack.safe(e.getMessage()) + "\"}";
         }
@@ -400,8 +407,8 @@ public final class DiagServer {
         return o.toString();
     }
 
-    /** 完整包：把诊断包的主要文本项合一个 JSON（等价手动导出，AI 一次拿全）。 */
-    private String packJson() {
+    /** 完整包：把诊断包的主要文本项合一个 JSON（等价手动导出，AI 一次拿全）。withViews 时附带视图树。 */
+    private String packJson(boolean withViews) {
         JSONObject o = new JSONObject();
         try {
             Context ctx = App.context();
@@ -421,7 +428,140 @@ public final class DiagServer {
             } catch (Exception ignored) {
             }
         }
+        try {
+            o.put("apptrace", AppTrace.dump());
+        } catch (Exception ignored) {
+        }
+        if (withViews) {
+            try {
+                o.put("views", viewsJson(false));
+            } catch (Exception ignored) {
+            }
+        }
         return o.toString();
+    }
+
+    /**
+     * GET /views：在 UI 线程抓当前 Activity 的视图树（屏幕坐标 + 宽高 + 布局参数），
+     * 用于排查「账号页汇总卡吃满、其余高度 0」这类布局问题。最多深度 12、3000 节点、单条 text 40 字。
+     * 默认只输出可见分支，?all=1 输出全部。
+     */
+    private String viewsJson(final boolean includeAll) {
+        final android.app.Activity act = currentActivity;
+        if (act == null) {
+            return "{\"type\":\"views\",\"error\":\"没有登记当前 Activity（App 不在前台？）\"}";
+        }
+        final JSONObject out = new JSONObject();
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        act.runOnUiThread(() -> {
+            try {
+                buildViews(out, act, includeAll);
+            } catch (Throwable t) {
+                try {
+                    out.put("type", "views");
+                    out.put("error", "遍历失败：" + t.getClass().getSimpleName());
+                } catch (Exception ignored) {
+                }
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            if (!latch.await(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                return "{\"type\":\"views\",\"error\":\"UI 线程忙，3s 未取到\"}";
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "{\"type\":\"views\",\"error\":\"被中断\"}";
+        }
+        return out.toString();
+    }
+
+    private static void buildViews(JSONObject out, android.app.Activity act,
+                                   boolean includeAll) throws Exception {
+        android.view.Window win = act.getWindow();
+        android.view.View root = win == null ? null : win.getDecorView();
+        if (root == null) {
+            out.put("type", "views");
+            out.put("error", "没有 decorView");
+            return;
+        }
+        JSONArray tree = new JSONArray();
+        int[] count = {0};
+        boolean[] truncated = {false};
+        collectView(root, 0, tree, count, truncated, includeAll);
+        android.util.DisplayMetrics dm = act.getResources().getDisplayMetrics();
+        out.put("type", "views");
+        out.put("activity", act.getClass().getSimpleName());
+        out.put("screen", new JSONArray().put(dm.widthPixels).put(dm.heightPixels));
+        out.put("tree", tree);
+        if (truncated[0] || count[0] >= 3000) {
+            out.put("truncated", true);
+        }
+    }
+
+    private static void collectView(android.view.View v, int depth, JSONArray arr,
+                                    int[] count, boolean[] truncated, boolean includeAll) {
+        if (v == null) {
+            return;
+        }
+        if (depth > 12 || count[0] >= 3000) {
+            truncated[0] = true;
+            return;
+        }
+        int vis = v.getVisibility();
+        if (!includeAll && vis == android.view.View.GONE) {
+            return; // 默认只输出可见分支（GONE 整枝跳过）
+        }
+        count[0]++;
+        JSONObject o = new JSONObject();
+        try {
+            o.put("d", depth);
+            o.put("cls", v.getClass().getSimpleName());
+            String text = "";
+            if (v instanceof android.widget.TextView) {
+                CharSequence cs = ((android.widget.TextView) v).getText();
+                text = cs == null ? "" : cs.toString();
+                if (text.length() > 40) {
+                    text = text.substring(0, 40);
+                }
+            }
+            o.put("text", AppTrace.sanitize(text));
+            int[] xy = new int[2];
+            v.getLocationOnScreen(xy);
+            int w = v.getWidth();
+            int h = v.getHeight();
+            o.put("bounds", new JSONArray().put(xy[0]).put(xy[1]).put(xy[0] + w).put(xy[1] + h));
+            o.put("w", w);
+            o.put("h", h);
+            o.put("lp", lpDesc(v));
+            o.put("vis", vis == android.view.View.VISIBLE ? "VISIBLE"
+                    : vis == android.view.View.INVISIBLE ? "INVISIBLE" : "GONE");
+            int cc = (v instanceof android.view.ViewGroup)
+                    ? ((android.view.ViewGroup) v).getChildCount() : 0;
+            o.put("children", cc);
+        } catch (Exception ignored) {
+        }
+        arr.put(o);
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            int cc = g.getChildCount();
+            for (int i = 0; i < cc; i++) {
+                collectView(g.getChildAt(i), depth + 1, arr, count, truncated, includeAll);
+            }
+        }
+    }
+
+    private static String lpDesc(android.view.View v) {
+        android.view.ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp == null) {
+            return "none";
+        }
+        String s = lp.width + "x" + lp.height;
+        if (lp instanceof android.widget.LinearLayout.LayoutParams) {
+            s += " w=" + ((android.widget.LinearLayout.LayoutParams) lp).weight;
+        }
+        return s;
     }
 
     /** 404 时返回端点索引，AI 一看就知道有什么可查。 */

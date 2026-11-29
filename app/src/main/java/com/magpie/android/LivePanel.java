@@ -607,7 +607,7 @@ final class LivePanel {
         }
         // 弹性空隙：把路由胶囊 / 状态徽章 / caret 推到右侧
         head.addView(new View(host), new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                0, ui.dp(1), 1f));
 
         // 路由方式胶囊（额度优先 / 智能）：放在模型之后、状态徽章之前
         JSONObject grpR = NativeData.obj(route, "group");
@@ -843,7 +843,7 @@ final class LivePanel {
         }
         // 弹性空隙：状态徽章推到右侧
         row.addView(new View(host), new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                0, ui.dp(1), 1f));
 
         java.util.Set<String> one = new java.util.HashSet<>();
         one.add(id);

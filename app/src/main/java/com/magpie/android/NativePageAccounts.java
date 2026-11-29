@@ -48,6 +48,7 @@ final class NativePageAccounts extends NativePage {
     private volatile org.json.JSONObject checkinState;
     /** 账号级「今日缓存命中率」映射：key = provider + "|" + account，value = 0-100。 */
     private volatile java.util.Map<String, Double> cacheHitMap = java.util.Collections.emptyMap();
+    private volatile boolean netArrived = false;
     /** 正在签到中的供应商（防止重复点）。 */
     private final java.util.Set<String> checkinBusy = new java.util.HashSet<>();
 
@@ -139,6 +140,7 @@ final class NativePageAccounts extends NativePage {
 
     @Override
     void load() {
+        netArrived = false;
         // 并行拉一次「今日 usage」的账号级缓存命中率（失败静默跳过，不影响额度展示）
         final java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Double>> hitRef =
                 new java.util.concurrent.atomic.AtomicReference<>();
@@ -175,12 +177,17 @@ final class NativePageAccounts extends NativePage {
         hitThread.setDaemon(true);
         hitThread.start();
 
-        // 缓存优先：额度/供应商/状态都有缓存就先画上次的（额度最慢，收益最大）
+        // 缓存：只要 PageCache 有额度缓存就算「有缓存」（用于快超时/失败提示），
+        // 但只在首绘(!painted)才铺缓存画面，避免每次刷新重画跳动。
         boolean acctHasCache = false;
+        MagpieApi.Result cq = null;
         try {
-            MagpieApi.Result cq = MagpieApi.cached(host, "/api/usage/quotas");
-            if (cq != null && cq.array() != null && !painted) {
-                acctHasCache = true;
+            cq = MagpieApi.cached(host, "/api/usage/quotas");
+        } catch (Throwable ignored) {
+        }
+        if (cq != null && cq.array() != null && !netArrived) {
+            acctHasCache = true;
+            if (!painted) {
                 final JSONArray cqArr = QuotaCache.merge(cq.array());
                 final Map<String, String> coff = new LinkedHashMap<>();
                 final Map<String, Boolean> cstate = new LinkedHashMap<>();
@@ -191,6 +198,9 @@ final class NativePageAccounts extends NativePage {
                 MagpieApi.Result ccs = MagpieApi.cached(host, "/api/state?last=1");
                 final JSONObject cCheck = (ccs != null) ? ccs.json() : null;
                 host.post(() -> {
+                    if (netArrived) {
+                        return;
+                    }
                     onState.clear();
                     onState.putAll(cstate);
                     offProviders.clear();
@@ -199,22 +209,55 @@ final class NativePageAccounts extends NativePage {
                         checkinState = cCheck;
                     }
                     render(cqArr);
-                    TextView hint = ui.text("缓存 · 更新中…", 10.5f,
-                            M3.ON_SURFACE_VARIANT, false);
-                    hint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), 0);
-                    content.addView(hint, 0);
+                    cacheHint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
+                    cacheHint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), 0);
+                    content.addView(cacheHint, 0);
                 });
             }
-        } catch (Throwable ignored) {
         }
         final boolean hasCache = acctHasCache;
 
-        MagpieApi.Result quota = MagpieApi.quotas(host);
+        // 网络阶段：有缓存则超时缩短；providers/state 与额度并行，避免串行干等
+        final int qTimeout = hasCache ? 9000 : MagpieApi.READ_SLOW_MS;
+        final int psTimeout = hasCache ? 6000 : MagpieApi.READ_MS;
+        final MagpieApi.Result[] provRef = new MagpieApi.Result[1];
+        final MagpieApi.Result[] stateRef = new MagpieApi.Result[1];
+        Thread psThread = new Thread(() -> {
+            try {
+                provRef[0] = MagpieApi.providersLast(host, psTimeout);
+                stateRef[0] = MagpieApi.stateLast(host, psTimeout);
+            } catch (Throwable ignored) {
+            }
+        }, "magpie-acct-ps");
+        psThread.setDaemon(true);
+        psThread.start();
+
+        MagpieApi.Result quota = MagpieApi.quotas(host, qTimeout);
+        try {
+            psThread.join(psTimeout + 2500);
+        } catch (InterruptedException ignored) {
+        }
+
+        // 有缓存时：第一次超时不报错，先改「更新较慢」，再用长超时静默重试一次
+        if (!quota.ok() && acctHasCache) {
+            final String why1 = quota.why();
+            AppTrace.add("ui", "accounts quotas 超时重试 " + why1);
+            host.post(() -> setCacheHintText("缓存 · 更新较慢，仍在刷新…"));
+            MagpieApi.Result retry = MagpieApi.quotas(host, 20000);
+            if (retry.ok()) {
+                quota = retry;
+                AppTrace.add("ui", "accounts quotas 重试成功");
+            } else {
+                AppTrace.add("ui", "accounts quotas 重试仍失败 " + retry.why());
+            }
+        }
+
         if (!quota.ok()) {
             final String why = quota.why();
             host.post(() -> {
                 if (hasCache) {
-                    host.toastPublic("网络失败，显示的是上次缓存");
+                    clearCacheHint();
+                    host.toastPublic("更新超时/失败，显示缓存");
                 } else {
                     failed(why);
                 }
@@ -223,7 +266,7 @@ final class NativePageAccounts extends NativePage {
             return;
         }
         // 供应商列表只是用来标「关掉的」，读不到不影响这一页
-        MagpieApi.Result prov = MagpieApi.providersLast(host);
+        MagpieApi.Result prov = provRef[0] != null ? provRef[0] : new MagpieApi.Result();
         Map<String, String> off = new LinkedHashMap<>();
         if (prov.ok()) {
             JSONObject o = prov.json();
@@ -284,7 +327,7 @@ final class NativePageAccounts extends NativePage {
         }
 
         // 签到状态：读不到不影响本页（额度照画，签到按钮不出现）
-        MagpieApi.Result cs = MagpieApi.stateLast(host);
+        MagpieApi.Result cs = stateRef[0] != null ? stateRef[0] : new MagpieApi.Result();
         if (cs.ok() && cs.json() != null) {
             checkinState = cs.json();
         }
@@ -297,18 +340,20 @@ final class NativePageAccounts extends NativePage {
         java.util.Map<String, Double> hm = hitRef.get();
         cacheHitMap = hm == null ? java.util.Collections.<String, Double>emptyMap() : hm;
 
+        netArrived = true;
+        final boolean reading = quota.reading;
         host.post(() -> {
             // 开关状态先落地，accountRow 建卡片时要用
             onState.clear();
             onState.putAll(state);
             offProviders.clear();
             offProviders.putAll(off);
-            if (quota.reading) {
+            if (reading) {
                 Log.i("MagpieNative", "额度还在读，稍后再问");
             }
             render(q);
             done();
-            if (quota.reading) {
+            if (reading) {
                 recheckLater();
             } else {
                 rechecksDone();
@@ -318,55 +363,120 @@ final class NativePageAccounts extends NativePage {
 
     // ------------------------------------------------------------------
 
+    /** 把「缓存 · 更新中…」这类提示改成别的文案；没有提示就忽略（只改文本，不重建）。 */
+    private void setCacheHintText(String s) {
+        try {
+            if (cacheHint != null) {
+                cacheHint.setText(s);
+            }
+        } catch (Throwable t) {
+            AppTrace.add("ui", "accounts hint !! " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 安全分段构建：一段抛异常只记 AppTrace，不拖累其它（R4）。 */
+    private void addSafe(LinearLayout into, String tag, java.util.concurrent.Callable<View> f) {
+        try {
+            View v = f.call();
+            if (v != null) {
+                // 强制覆盖 LP：权重 0、高度 WRAP，杜绝任何 builder 自带的 height=0+weight 生效
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        0f);
+                into.addView(v, lp);
+                AppTrace.add("ui", tag + " lp=" + lp.width + "x" + lp.height + " w=" + lp.weight);
+            }
+        } catch (Throwable t) {
+            AppTrace.add("ui", tag + " !! " + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
     private void render(JSONArray quotas) {
         rebuildKeepingScroll(() -> {
-        content.removeAllViews();
-
-        if (quotas == null || quotas.length() == 0) {
-            content.addView(emptyState());
-            content.addView(howToAdd());
-            return;
-        }
-
-        // 按 provider 分组，但保持 magpie 自己的顺序
-        Map<String, List<JSONObject>> byProvider = new LinkedHashMap<>();
-        for (int i = 0; i < quotas.length(); i++) {
-            JSONObject q = NativeData.at(quotas, i);
-            if (q == null) {
-                continue;
+            content.setOrientation(LinearLayout.VERTICAL);
+            try {
+                ViewGroup.LayoutParams clp = content.getLayoutParams();
+                AppTrace.add("ui", "accounts content lp=" + (clp == null ? "-" : clp.width + "x" + clp.height)
+                        + ((clp instanceof LinearLayout.LayoutParams)
+                        ? " w=" + ((LinearLayout.LayoutParams) clp).weight : ""));
+            } catch (Throwable ignored) {
             }
-            String p = NativeData.str(q, "provider", "?");
-            List<JSONObject> list = byProvider.get(p);
-            if (list == null) {
-                list = new ArrayList<>();
-                byProvider.put(p, list);
+            content.removeAllViews();
+
+            if (quotas == null || quotas.length() == 0) {
+                addSafe(content, "accounts-empty", () -> {
+                    LinearLayout b = ui.column();
+                    b.setLayoutParams(new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    b.addView(emptyState());
+                    b.addView(howToAdd());
+                    return b;
+                });
+                return;
             }
-            list.add(q);
-        }
 
-        content.addView(summaryBar(quotas, byProvider.size()));
-        content.addView(expandAllBar(byProvider));
-
-        for (Map.Entry<String, List<JSONObject>> e : byProvider.entrySet()) {
-            content.addView(providerGroup(e.getKey(), e.getValue()));
-        }
-
-        // 记下这批 key，供「再点一次 tab 收起全部」用
-        lastProviderKeys.clear();
-        lastAccountKeys.clear();
-        for (Map.Entry<String, List<JSONObject>> e : byProvider.entrySet()) {
-            lastProviderKeys.add("prov:" + e.getKey());
-            for (JSONObject q : e.getValue()) {
-                lastAccountKeys.add(accountKey(q));
+            Map<String, List<JSONObject>> byProvider = new LinkedHashMap<>();
+            for (int i = 0; i < quotas.length(); i++) {
+                JSONObject q = NativeData.at(quotas, i);
+                if (q == null) {
+                    continue;
+                }
+                String p = NativeData.str(q, "provider", "?");
+                List<JSONObject> list = byProvider.get(p);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    byProvider.put(p, list);
+                }
+                list.add(q);
             }
-        }
 
-        TextView foot = ui.text("额度由各家供应商接口读取，可能滞后几分钟；"
-                        + "点账号那一行展开明细，右边「刷新」重读单个账号。",
-                11, M3.ON_SURFACE_VARIANT, false);
-        foot.setPadding(ui.dp(24), ui.dp(16), ui.dp(24), 0);
-        foot.setLineSpacing(ui.dp(2), 1f);
-        content.addView(foot);
+            addSafe(content, "accounts-summary", () -> summaryBar(quotas, byProvider.size()));
+            addSafe(content, "accounts-tools", () -> expandAllBar(byProvider));
+            for (Map.Entry<String, List<JSONObject>> e : byProvider.entrySet()) {
+                final String pid = e.getKey();
+                final List<JSONObject> list = e.getValue();
+                addSafe(content, "accounts-pg " + pid, () -> providerGroup(pid, list));
+            }
+
+            lastProviderKeys.clear();
+            lastAccountKeys.clear();
+            for (Map.Entry<String, List<JSONObject>> e : byProvider.entrySet()) {
+                lastProviderKeys.add("prov:" + e.getKey());
+                for (JSONObject q : e.getValue()) {
+                    lastAccountKeys.add(accountKey(q));
+                }
+            }
+
+            TextView foot = ui.text("额度由各家供应商接口读取，可能滞后几分钟；"
+                            + "点账号那一行展开明细，右边「刷新」重读单个账号。",
+                    11, M3.ON_SURFACE_VARIANT, false);
+            foot.setPadding(ui.dp(24), ui.dp(16), ui.dp(24), 0);
+            foot.setLineSpacing(ui.dp(2), 1f);
+            content.addView(foot, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+
+            // R5：布局快照，便于自证
+            final LinearLayout target = content;
+            target.post(() -> {
+                StringBuilder sb = new StringBuilder("accounts 布局: children=" + target.getChildCount()
+                        + " contentH=" + target.getHeight() + " scrollY=" + scroll.getScrollY());
+                for (int i = 0; i < target.getChildCount(); i++) {
+                    View c = target.getChildAt(i);
+                    sb.append(" #").append(i).append("=").append(c.getClass().getSimpleName())
+                            .append("(").append(c.getWidth()).append("x").append(c.getHeight())
+                            .append(" y=").append(c.getTop()).append("..").append(c.getBottom());
+                    ViewGroup.LayoutParams lp = c.getLayoutParams();
+                    if (lp != null) {
+                        sb.append(" lp=").append(lp.width).append("x").append(lp.height);
+                        if (lp instanceof LinearLayout.LayoutParams) {
+                            sb.append(" wg=").append(((LinearLayout.LayoutParams) lp).weight);
+                        }
+                    }
+                    sb.append(")");
+                }
+                AppTrace.add("ui", sb.toString());
+            });
         });
     }
 
@@ -411,7 +521,7 @@ final class NativePageAccounts extends NativePage {
         LinearLayout.LayoutParams slp = ui.wrap();
         slp.leftMargin = ui.dp(6);
         bar.addView(sub, slp);
-        bar.addView(new View(host), ui.weight(1));
+        bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
         bar.addView(ui.text("设置 ›", 12, M3.PRIMARY, false));
 
         card.addView(bar);
@@ -591,7 +701,7 @@ final class NativePageAccounts extends NativePage {
         row.addView(allModels, mlp);
 
         // 展开/收起合成一颗切换胶囊，靠 spacer 顶到最右
-        row.addView(new View(host), ui.weight(1));
+        row.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
         boolean anyExpanded = false;
         for (String p : byProvider.keySet()) {
@@ -734,7 +844,7 @@ final class NativePageAccounts extends NativePage {
         TextView t = ui.text(pname, 14.5f, M3.ON_SURFACE, true);
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        head.addView(t, ui.weight(1));
+        head.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView wild = ui.mono(pid + "/*", 10.5f, M3.PRIMARY);
         wild.setOnClickListener(v -> {
@@ -790,7 +900,7 @@ final class NativePageAccounts extends NativePage {
         TextView mn = ui.text(mname, 12.5f, M3.ON_SURFACE, true);
         mn.setSingleLine(true);
         mn.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        top.addView(mn, ui.weight(1));
+        top.addView(mn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         // 倍率：rate 是「一个请求消耗套餐多少倍」；0 = 没给
         double rate = NativeData.dec(m, "rate");
@@ -946,8 +1056,8 @@ final class NativePageAccounts extends NativePage {
 
         // ---- 二级：账号列表（缩进，一眼能看出是这家的子项）----
         LinearLayout body = ui.column();
-        for (JSONObject q : list) {
-            body.addView(accountRow(q));
+        for (final JSONObject q : list) {
+            addSafe(body, "accounts-row " + accountKey(q), () -> accountRow(q));
         }
 
         Collapse.wire(host, header, new Collapse.Unit(arrow, body, null, expanded), key);
@@ -1186,7 +1296,7 @@ final class NativePageAccounts extends NativePage {
             bar.addView(k);
         }
 
-        bar.addView(new View(host), ui.weight(1));
+        bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
         TextView refresh = ui.pill("刷新额度", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
         refresh.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10f);
@@ -1636,7 +1746,7 @@ final class NativePageAccounts extends NativePage {
         String unit = Zh.of(NativeData.str(win, "unit", ""));
 
         LinearLayout head = ui.row();
-        head.addView(ui.text(name, 12, M3.ON_SURFACE, false), ui.weight(1));
+        head.addView(ui.text(name, 12, M3.ON_SURFACE, false), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         String right;
         int color;

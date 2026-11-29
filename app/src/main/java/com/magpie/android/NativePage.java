@@ -29,6 +29,9 @@ abstract class NativePage {
     volatile boolean loading;
     /** 是否已绘制过真实内容（首绘后置 true，缓存优先只用于首绘）。 */
     protected boolean painted = false;
+    /** 缓存态「缓存 · 更新中…」提示，网络失败/超时后要撤掉。 */
+    protected TextView cacheHint;
+    private boolean pendingForceRefresh = false;
     /** 后台真正在跑着的加载：onDetach 不清它，避免快速回挂时并发第二份 load。 */
     private volatile boolean inFlight;
     long lastLoadAt;
@@ -216,6 +219,17 @@ abstract class NativePage {
         refresh(true);
     }
 
+    /** 撤掉「缓存 · 更新中…」提示（网络失败/超时、转而显示缓存时调用）。 */
+    protected void clearCacheHint() {
+        if (cacheHint != null) {
+            android.view.ViewParent p = cacheHint.getParent();
+            if (p instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) p).removeView(cacheHint);
+            }
+            cacheHint = null;
+        }
+    }
+
     /** 后台任务收尾：一定要调用，否则页面会一直卡在加载态。 */
     void done() {
         host.post(() -> {
@@ -226,7 +240,20 @@ abstract class NativePage {
             if (layout != null) {
                 layout.finishRefresh();
             }
+            if (pendingForceRefresh) {
+                pendingForceRefresh = false;
+                host.post(() -> refresh(true));
+            }
         });
+    }
+
+    /** 回前台/从网页返回时强刷：正在加载就记下，加载完(done)立刻再刷一次。 */
+    void forceRefreshOnReturn() {
+        if (loading || inFlight) {
+            pendingForceRefresh = true;
+            return;
+        }
+        refresh(true);
     }
 
     /**

@@ -48,6 +48,7 @@ final class NativePageMasking extends NativePage {
     /** 记录分页：more 为 true 时可继续拉。 */
     private String lastKey = "";
     private boolean more;
+    private volatile boolean netArrived = false;
 
     /**
      * agent → 模型 → 次数。summary 只给「按 agent 排行」和「按模型排行」两列，
@@ -149,15 +150,20 @@ final class NativePageMasking extends NativePage {
 
     @Override
     void load() {
+        netArrived = false;
         // 本方法由 NativePage.refresh() 放到后台线程(bg)执行，这里不要再切
         // 一次 host.bg：否则内层 Runnable 抛异常不会被 refresh 的 catch 兜住，
         // loading 会永久卡 true、自动刷新失效。就在当前后台线程跑。
-        // 缓存优先：summary/records/state/privacy-model 有缓存就先画上次的
+        // 缓存：只要 summary 有缓存就算「有缓存」（用于快超时/失败提示），但只在首绘(!painted)铺缓存画面
         boolean mHasCache = false;
+        MagpieApi.Result cSum = null;
         try {
-            MagpieApi.Result cSum = MagpieApi.cached(host, "/api/masking/summary?days=" + days);
-            if (cSum != null && cSum.json() != null && !painted) {
-                mHasCache = true;
+            cSum = MagpieApi.cached(host, "/api/masking/summary?days=" + days);
+        } catch (Throwable ignored) {
+        }
+        if (cSum != null && cSum.json() != null && !netArrived) {
+            mHasCache = true;
+            if (!painted) {
                 final JSONObject cSumJson = cSum.json();
                 MagpieApi.Result cRec = MagpieApi.cached(host, recordsQuery(40));
                 final JSONObject cRecJson = cRec != null ? cRec.json() : null;
@@ -173,12 +179,15 @@ final class NativePageMasking extends NativePage {
                 final MagpieApi.Result cPm = MagpieApi.cached(host, "/api/privacy-model");
                 final boolean cOn = Prefs.maskMaster(host);
                 host.post(() -> {
+                    if (netArrived) {
+                        return;
+                    }
                     rebuildKeepingScroll(() -> {
                         content.removeAllViews();
-                        TextView hint = ui.text("缓存 · 更新中…", 10.5f,
+                        cacheHint = ui.text("缓存 · 更新中…", 10.5f,
                                 M3.ON_SURFACE_VARIANT, false);
-                        hint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), 0);
-                        content.addView(hint);
+                        cacheHint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), 0);
+                        content.addView(cacheHint);
                         content.addView(summaryCard(cSumJson, cOn, null, cSettings));
                         if (cPm != null) {
                             content.addView(modelCard(cPm));
@@ -187,25 +196,25 @@ final class NativePageMasking extends NativePage {
                     });
                 });
             }
-        } catch (Throwable ignored) {
         }
         final boolean maskingHasCache = mHasCache;
 
         MagpieApi.Result sum = MagpieApi.get(host,
-                    "/api/masking/summary?days=" + days, 6000, 15000);
+                    "/api/masking/summary?days=" + days, 6000, maskingHasCache ? 9000 : 15000);
             MagpieApi.Result recs = MagpieApi.get(host,
-                    recordsQuery(40), 6000, 15000);
+                    recordsQuery(40), 6000, maskingHasCache ? 9000 : 15000);
             // 真实配对（agent → 模型）从记录里聚合，summary 只给两列独立排行
             MagpieApi.Result pairSrc = MagpieApi.get(host,
-                    "/api/masking/records?limit=200", 6000, 20000);
+                    "/api/masking/records?limit=200", 6000, maskingHasCache ? 9000 : 20000);
             MagpieApi.Result st = MagpieApi.stateLast(host);
             // 本地模型状态（privacy-model）：现状、可选模型、下载进度
-            MagpieApi.Result pm = MagpieApi.get(host, "/api/privacy-model", 6000, 15000);
+            MagpieApi.Result pm = MagpieApi.get(host, "/api/privacy-model", 6000, maskingHasCache ? 9000 : 15000);
             JSONObject sumJson = sum.ok() ? sum.json() : null;
             JSONObject recJson = recs.ok() ? recs.json() : null;
             if (!sum.ok() && maskingHasCache) {
                 host.post(() -> {
-                    host.toastPublic("网络失败，显示的是上次缓存");
+                    clearCacheHint();
+                    host.toastPublic("更新超时/失败，显示缓存");
                     done();
                 });
                 return;
@@ -231,6 +240,7 @@ final class NativePageMasking extends NativePage {
             final JSONObject fSettings = s == null ? null : s.optJSONObject("settings");
             final String sumWhy = sum.ok() ? null : sum.why();
             final String recWhy = recs.ok() ? null : recs.why();
+            netArrived = true;
             host.post(() -> {
                 rebuildKeepingScroll(() -> {
                     content.removeAllViews();

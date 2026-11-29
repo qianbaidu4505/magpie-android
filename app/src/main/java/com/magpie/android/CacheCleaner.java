@@ -643,18 +643,27 @@ final class CacheCleaner {
                         long freed = 0;
                         int m = 0;
                         boolean backupFailed = false;
+                        boolean gwNotExited = false;
                         // 需要动 usage.jsonl：先停网关并等进程退出（最多约 8s）
                         if (fk1) {
                             try {
                                 GatewayService.stop(act);
+                                // stop() 会把 process 置 null（isAlive 立刻 false），改用探测端口是否停止监听
+                                String host = Prefs.browserHost(act);
+                                int port = GatewayService.gatewayPort(act);
+                                boolean exited = false;
                                 for (int i = 0; i < 40; i++) {
-                                    if (!GatewayService.isAlive()) {
+                                    if (!GatewayService.portOpen(host, port)) {
+                                        exited = true;
                                         break;
                                     }
                                     try {
                                         Thread.sleep(200);
                                     } catch (InterruptedException ignored) {
                                     }
+                                }
+                                if (!exited) {
+                                    gwNotExited = true;
                                 }
                             } catch (Throwable ignored) {
                             }
@@ -704,6 +713,7 @@ final class CacheCleaner {
                         final int fN = m;
                         final boolean fBackupFailed = backupFailed;
                         final boolean fHasKind1 = fk1;
+                        final boolean fGwNotExited = gwNotExited;
                         act.runOnUiThread(() -> {
                             String s = "已清理 " + fN + " 项，释放 " + human(fFreed);
                             if (fBackupFailed) {
@@ -711,6 +721,9 @@ final class CacheCleaner {
                             }
                             if (fHasKind1) {
                                 s += "；已重启网关";
+                            }
+                            if (fGwNotExited) {
+                                s += "（网关可能未完全退出）";
                             }
                             android.widget.Toast.makeText(act, s,
                                     android.widget.Toast.LENGTH_LONG).show();
@@ -846,20 +859,27 @@ final class CacheCleaner {
                 return new long[]{0, 1};
             }
             long cutoff = System.currentTimeMillis() - (long) keepDays * 86_400_000L;
-            String all = readAll(f);
             StringBuilder keep = new StringBuilder();
             StringBuilder removed = new StringBuilder();
-            for (String line : all.split("\n", -1)) {
-                if (line == null || line.isEmpty()) {
-                    continue;
+            // 逐行读，避免大文件全量进内存（OOM）
+            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8));
+            try {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.isEmpty()) {
+                        continue;
+                    }
+                    long ts = parseLineTime(line);
+                    if (ts > 0 && ts < cutoff) {
+                        removed.append(line).append('\n');
+                        freed += line.getBytes("UTF-8").length + 1;
+                    } else {
+                        keep.append(line).append('\n');
+                    }
                 }
-                long ts = parseLineTime(line);
-                if (ts > 0 && ts < cutoff) {
-                    removed.append(line).append('\n');
-                    freed += line.getBytes("UTF-8").length + 1;
-                } else {
-                    keep.append(line).append('\n');
-                }
+            } finally {
+                br.close();
             }
             if (removed.length() > 0) {
                 backupOk = backupToDownload("usage-archive", removed.toString());
@@ -905,17 +925,18 @@ final class CacheCleaner {
                     continue;
                 }
                 long len = f.length();
-                boolean moved = false;
+                boolean copied = false;
                 try {
                     if (!bdir.isDirectory()) {
                         bdir.mkdirs();
                     }
-                    moved = f.renameTo(new File(bdir, "masking-" + n));
+                    copied = copyFile(f, new File(bdir, "masking-" + n));
                 } catch (Throwable ignored) {
                 }
-                if (!moved) {
-                    backupOk = false;
-                    f.delete();
+                if (copied) {
+                    f.delete();   // 备份成功才删源，绝不因跨分区失败而丢记录
+                } else {
+                    backupOk = false;   // 备份失败：保留源文件
                 }
                 if (!f.exists()) {
                     freed += len;
@@ -955,6 +976,38 @@ final class CacheCleaner {
             return d.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
         } catch (Exception e) {
             return 0;
+        }
+    }
+
+    /** 复制文件（8k 缓冲，finally close），成功返回 true。 */
+    private static boolean copyFile(File src, File dst) {
+        java.io.FileInputStream in = null;
+        java.io.FileOutputStream out = null;
+        try {
+            in = new java.io.FileInputStream(src);
+            out = new java.io.FileOutputStream(dst);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try {
+                if (in != null) {
+                    in.close();
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                if (out != null) {
+                    out.close();
+                }
+            } catch (Exception ignored) {
+            }
         }
     }
 

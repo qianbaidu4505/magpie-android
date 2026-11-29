@@ -48,6 +48,8 @@ final class NativePageOverview extends NativePage {
     /** 供应商 / 模型筛选（空串=全部）。 */
     private String providerFilter = "";
     private String modelFilter = "";
+    /** 网络最新数据是否已到（防止缓存渲染晚到、倒序覆盖最新）。 */
+    private volatile boolean netArrived = false;
     private final java.util.List<String> providerOptions = new java.util.ArrayList<>();
     private final java.util.List<String> modelOptions = new java.util.ArrayList<>();
 
@@ -71,6 +73,7 @@ final class NativePageOverview extends NativePage {
         // 用量是本地日志算的，很快就回来；额度要问供应商，可能十几秒。
         // 所以分两步画：先把数字摆上去，额度那块慢慢补，别让整页空着等。
         final String p = period;
+        netArrived = false;
         final String cacheKey = "ov:" + p + ":" + providerFilter + ":" + modelFilter;
 
         // 1) 先读本地缓存，立刻画出上次的数（不白屏）
@@ -84,7 +87,7 @@ final class NativePageOverview extends NativePage {
         }
         final boolean hasCache = cachedU != null;
         // 只在首次进入(页面还没内容)才先渲缓存，避免刷新时两次重建导致整页跳动
-        if (hasCache && !painted) {
+        if (hasCache && !painted && !netArrived) {
             final JSONObject cu = cachedU;
             final java.util.List<String> cpv = new java.util.ArrayList<>();
             final java.util.List<String> cmv = new java.util.ArrayList<>();
@@ -93,12 +96,13 @@ final class NativePageOverview extends NativePage {
         }
 
         // 2) 再从 magpie 拉最新
-        MagpieApi.Result base = MagpieApi.usage(host, p);
+        MagpieApi.Result base = MagpieApi.usage(host, p, hasCache ? 9000 : MagpieApi.READ_MS);
         if (!base.ok()) {
             String why = base.why();
             host.post(() -> {
                 if (hasCache) {
-                    host.toastPublic("网络失败，显示的是上次缓存");
+                    clearCacheHint();
+                    host.toastPublic("更新超时/失败，显示缓存");
                 } else {
                     failed(why);
                 }
@@ -114,12 +118,14 @@ final class NativePageOverview extends NativePage {
                 || (modelFilter != null && !modelFilter.isEmpty());
         final JSONObject u;
         if (filtered) {
-            MagpieApi.Result f = MagpieApi.usageFiltered(host, p, providerFilter, modelFilter);
+            MagpieApi.Result f = MagpieApi.usageFiltered(host, p, providerFilter, modelFilter,
+                    hasCache ? 9000 : MagpieApi.READ_MS);
             if (!f.ok()) {
                 String why = f.why();
                 host.post(() -> {
                     if (hasCache) {
-                        host.toastPublic("网络失败，显示的是上次缓存");
+                        clearCacheHint();
+                        host.toastPublic("更新超时/失败，显示缓存");
                     } else {
                         failed(why);
                     }
@@ -141,6 +147,7 @@ final class NativePageOverview extends NativePage {
         JSONArray shown = fresh ? cachedQuotas : QuotaCache.snapshot();
         String shownWhy = fresh ? cachedQuotaWhy : null;
 
+        netArrived = true;
         host.post(() -> rebuildKeepingScroll(() -> {
             providerOptions.clear();
             providerOptions.addAll(pv);
@@ -233,15 +240,18 @@ final class NativePageOverview extends NativePage {
     /** 所有周期选项：值 → 显示名。跟网页那个下拉一致。 */
     /** 缓存优先：先用上次的 usage 立刻画（额度区先 loading），等后台最新覆盖。 */
     private void renderCached(JSONObject u, java.util.List<String> pv, java.util.List<String> mv) {
+        if (netArrived) {
+            return;
+        }
         rebuildKeepingScroll(() -> {
         providerOptions.clear();
         providerOptions.addAll(pv);
         modelOptions.clear();
         modelOptions.addAll(mv);
         content.removeAllViews();
-        TextView hint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
-        hint.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), 0);
-        content.addView(hint);
+        cacheHint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
+        cacheHint.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), 0);
+        content.addView(cacheHint);
         content.addView(UsageFilterView.periodBar(host, ui, period, v -> onPeriodPicked(v)));
         content.addView(UsageFilterView.dropdownRow(host, ui,
                 "全部供应商", providerFilter, providerOptions,

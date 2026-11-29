@@ -122,10 +122,20 @@ final class MagpieApi {
         return get(ctx, "/api/usage?period=" + period, CONNECT_MS, READ_MS);
     }
 
+    /** 带自定义读超时（有缓存时用快超时，尽快结束等待）。 */
+    static Result usage(Context ctx, String period, int readMs) {
+        return get(ctx, "/api/usage?period=" + period, CONNECT_MS, readMs);
+    }
+
     /** 请求明细（账本）：rows / total / by / through / direct。 */
     static Result requests(Context ctx, String period, int limit) {
         return get(ctx, "/api/usage/requests?period=" + period + "&limit=" + limit,
                 CONNECT_MS, READ_MS);
+    }
+
+    static Result requests(Context ctx, String period, int limit, int readMs) {
+        return get(ctx, "/api/usage/requests?period=" + period + "&limit=" + limit,
+                CONNECT_MS, readMs);
     }
 
     /**
@@ -136,6 +146,11 @@ final class MagpieApi {
      * timed/ttft_ms/decode_ms/decode_out/decode_n/rates/up_bytes/down_bytes… + series[] + by{...}。
      */
     public static Result usageFiltered(Context ctx, String period, String provider, String model) {
+        return usageFiltered(ctx, period, provider, model, READ_MS);
+    }
+
+    public static Result usageFiltered(Context ctx, String period, String provider, String model,
+                                       int readMs) {
         StringBuilder q = new StringBuilder("/api/usage/requests?period=");
         q.append(android.net.Uri.encode(period));
         if (provider != null && !provider.isEmpty()) {
@@ -145,7 +160,7 @@ final class MagpieApi {
             q.append("&model=").append(android.net.Uri.encode(model));
         }
         q.append("&limit=1");
-        return get(ctx, q.toString(), CONNECT_MS, READ_MS);
+        return get(ctx, q.toString(), CONNECT_MS, readMs);
     }
 
     /**
@@ -157,6 +172,10 @@ final class MagpieApi {
         return get(ctx, "/api/usage/quotas", CONNECT_MS, READ_SLOW_MS);
     }
 
+    static Result quotas(Context ctx, int readMs) {
+        return get(ctx, "/api/usage/quotas", CONNECT_MS, readMs);
+    }
+
     /** 路由组：成员顺序、会话保持、首字超时。 */
     static Result groups(Context ctx) {
         return get(ctx, "/api/groups", CONNECT_MS, READ_MS);
@@ -165,6 +184,10 @@ final class MagpieApi {
     /** 网关 + 供应商（很大，只在账号页需要启停标记时才拉）。 */
     static Result providersLast(Context ctx) {
         return get(ctx, "/api/providers?last=1", CONNECT_MS, READ_MS);
+    }
+
+    static Result providersLast(Context ctx, int readMs) {
+        return get(ctx, "/api/providers?last=1", CONNECT_MS, readMs);
     }
 
     /**
@@ -200,6 +223,10 @@ final class MagpieApi {
     /** 设置与网关状态（?last=1 是上次缓存，秒回）。 */
     static Result stateLast(Context ctx) {
         return get(ctx, "/api/state?last=1", CONNECT_MS, READ_MS);
+    }
+
+    static Result stateLast(Context ctx, int readMs) {
+        return get(ctx, "/api/state?last=1", CONNECT_MS, readMs);
     }
 
     // ------------------------------------------------------------------
@@ -241,6 +268,7 @@ final class MagpieApi {
     private static Result req(Context ctx, String method, String path, String body,
                               int connectMs, int readMs) {
         Result r = new Result();
+        long t0 = System.nanoTime();
         HttpURLConnection c = null;
         try {
             URL url = new URL(base(ctx) + path);
@@ -268,6 +296,8 @@ final class MagpieApi {
             } else {
                 r.body = "";
             }
+            AppTrace.add("api", method + " " + path + " -> " + r.code + " "
+                    + AppTrace.msSince(t0) + "ms");
         } catch (Throwable t) {
             // 兜住 OOM 等 Error：大响应（history 一天可达 17MB）解析时可能抛 OutOfMemoryError，
             // 之前只 catch(Exception) 接不住会让整页崩掉。这里转成一句可读错误。
@@ -275,6 +305,8 @@ final class MagpieApi {
                     ? "内容太大，内存不足（可减少 history 天数或稍后重试）"
                     : message(t);
             Log.w(TAG, method + " " + path + " 失败: " + r.error);
+            AppTrace.add("api", method + " " + path + " !! " + t.getClass().getSimpleName()
+                    + " " + AppTrace.msSince(t0) + "ms (" + r.error + ")");
         } finally {
             if (c != null) {
                 c.disconnect();

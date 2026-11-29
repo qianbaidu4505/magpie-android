@@ -28,6 +28,7 @@ final class NativePageUsage extends NativePage {
     private final java.util.List<String> providerOptions = new java.util.ArrayList<>();
     private final java.util.List<String> modelOptions = new java.util.ArrayList<>();
     private boolean pendingReload;
+    private volatile boolean netArrived = false;
 
     private LinearLayout body;
 
@@ -105,6 +106,7 @@ final class NativePageUsage extends NativePage {
     @Override
     void load() {
         final String p = period;
+        netArrived = false;
         final String cacheKey = "us:" + p + ":" + providerFilter + ":" + modelFilter;
 
         // 1) 先读缓存（usage + 第一页请求合并），立刻画上次的数
@@ -121,7 +123,7 @@ final class NativePageUsage extends NativePage {
         }
         final boolean hasCache = cachedU != null;
         // 只在首次进入(还没内容)才先渲缓存，刷新时只用最新数据做一次保位重建
-        if (hasCache && !painted) {
+        if (hasCache && !painted && !netArrived) {
             final JSONObject cu = cachedU;
             final JSONObject cr = cachedR;
             final java.util.List<String> cpv = new java.util.ArrayList<>();
@@ -134,12 +136,13 @@ final class NativePageUsage extends NativePage {
         }
 
         // 2) 网络拉最新
-        MagpieApi.Result base = MagpieApi.usage(host, p);
+        MagpieApi.Result base = MagpieApi.usage(host, p, hasCache ? 9000 : MagpieApi.READ_MS);
         if (!base.ok()) {
             final String why = base.why();
             host.post(() -> {
                 if (hasCache) {
-                    host.toastPublic("网络失败，显示的是上次缓存");
+                    clearCacheHint();
+                    host.toastPublic("更新超时/失败，显示缓存");
                 } else {
                     period = p;
                     body = null;
@@ -159,12 +162,14 @@ final class NativePageUsage extends NativePage {
                 || (modelFilter != null && !modelFilter.isEmpty());
         final JSONObject u;
         if (filtered) {
-            MagpieApi.Result f = MagpieApi.usageFiltered(host, p, providerFilter, modelFilter);
+            MagpieApi.Result f = MagpieApi.usageFiltered(host, p, providerFilter, modelFilter,
+                    hasCache ? 9000 : MagpieApi.READ_MS);
             if (!f.ok()) {
                 final String why = f.why();
                 host.post(() -> {
                     if (hasCache) {
-                        host.toastPublic("网络失败，显示的是上次缓存");
+                        clearCacheHint();
+                        host.toastPublic("更新超时/失败，显示缓存");
                     } else {
                         period = p;
                         body = null;
@@ -180,7 +185,7 @@ final class NativePageUsage extends NativePage {
         } else {
             u = baseJson;
         }
-        MagpieApi.Result req = MagpieApi.requests(host, p, 5);
+        MagpieApi.Result req = MagpieApi.requests(host, p, 5, hasCache ? 9000 : MagpieApi.READ_MS);
         final JSONObject r = req.ok() ? req.json() : null;
         final String reqWhy = req.ok() ? null : req.why();
 
@@ -195,6 +200,7 @@ final class NativePageUsage extends NativePage {
         } catch (Exception ignored) {
         }
 
+        netArrived = true;
         host.post(() -> {
             period = p;
             renderAll(u, r, reqWhy, pv, mv, false);
@@ -219,6 +225,9 @@ final class NativePageUsage extends NativePage {
     /** 统一渲染：缓存(true)时顶部加「缓存 · 更新中…」灰字提示。 */
     private void renderAll(JSONObject usage, JSONObject req, String reqWhy,
                            java.util.List<String> pv, java.util.List<String> mv, boolean fromCache) {
+        if (fromCache && netArrived) {
+            return;
+        }
         rebuildKeepingScroll(() -> {
         providerOptions.clear();
         providerOptions.addAll(pv);
@@ -228,9 +237,9 @@ final class NativePageUsage extends NativePage {
         ensureSkeleton();
         body.removeAllViews();
         if (fromCache) {
-            TextView hint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
-            hint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(2));
-            body.addView(hint);
+            cacheHint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
+            cacheHint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(2));
+            body.addView(cacheHint);
         }
         render(usage, req, reqWhy);
             });

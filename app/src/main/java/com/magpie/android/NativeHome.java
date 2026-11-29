@@ -95,6 +95,8 @@ public class NativeHome extends Activity {
     private int pollFailCount;
     private long pollRetryAt;
     private boolean resumed;
+    /** 上次处理过的「从网页返回」时间戳，避免重复触发。 */
+    private long lastHandledWebReturn = 0;
 
     private final List<TextView> tabViews = new ArrayList<>();
     /** 底栏每个 tab 的图标字，选中时一起变色。 */
@@ -153,6 +155,7 @@ public class NativeHome extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        DiagServer.currentActivity = this; // 供诊断端口 /views 抓视图树
         ui = new Ui(this);
         // 先把窗口底色铺成本主题的页面底色：主题切换重建的瞬间露出的是它，
         // 不会闪白/闪黑（深色主题尤其明显）。
@@ -233,6 +236,7 @@ public class NativeHome extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        DiagServer.currentActivity = this; // 回前台重新登记（覆盖可能残留的旧 Activity）
         // 启动/回前台兜底：AppTask 在 onCreate 时可能尚未登记，这里再补一次「排除最近任务」
         uiHandler.postDelayed(() -> {
             if (!isFinishing() && !isDestroyed()) {
@@ -257,7 +261,15 @@ public class NativeHome extends Activity {
         refreshHeader(true);
         NativePage p = currentPage();
         p.onAttach();
-        if (gatewayReady) {
+        if (MainActivity.webReturnAt > lastHandledWebReturn) {
+            // 从 magpie 网页（WebView）退出/切走走回原生：强刷当前页，不等节流、不被 inFlight 挡
+            lastHandledWebReturn = MainActivity.webReturnAt;
+            refreshHeader(true);
+            if (!gatewayReady) {
+                pollGateway();
+            }
+            p.forceRefreshOnReturn();
+        } else if (gatewayReady) {
             p.refresh(true);
         }
     }

@@ -78,6 +78,8 @@ public class MainActivity extends Activity {
 
     /** 打开时直接落到哪一页（"plugins" / "providers" / "usage" …）。 */
     static final String EXTRA_VIEW = "view";
+    /** 从网页界面退出/切走时的时间戳：原生首页据此判断「从网页返回」要强刷。 */
+    public static volatile long webReturnAt = 0;
     private static final int REQ_SETTINGS = 1;
     private static final int REQ_FILE = 2;
     private static final int REQ_UPDATE = 3;
@@ -121,6 +123,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        DiagServer.currentActivity = this; // 供诊断端口 /views 抓视图树
         Prefs.webKey(this);
         setContentView(R.layout.activity_main);
         // 按设置决定是否从系统「最近任务」隐藏（防手滑划掉）
@@ -274,6 +277,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         appInBackground = false;
+        DiagServer.currentActivity = this; // 回前台重新登记（WebView 页也能看）
         ui.removeCallbacks(releaseWebTask);
         // 回前台若页面还活着就重新起心跳（幂等：先撤再加，别叠两份）
         ui.removeCallbacks(heartbeat);
@@ -331,6 +335,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         ui.removeCallbacks(heartbeat);
+        webReturnAt = System.currentTimeMillis();
     }
 
     @Override
@@ -350,6 +355,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        webReturnAt = System.currentTimeMillis();
         ui.removeCallbacks(releaseWebTask);
         ui.removeCallbacks(heartbeat);
         clearFileCallback();

@@ -189,9 +189,67 @@ public final class LocalProxy {
                 return;
             }
 
-            up = new Socket();
-            up.setTcpNoDelay(true);
-            up.connect(new InetSocketAddress(host, port), 20000);
+            // 连接上游：优先 IPv4。这台 Wi-Fi 会分到 global IPv6 但实际不通，
+            // Java 默认解析后常优先选 IPv6 → 每个连接挂满 20s 超时，插件/上游全卡。
+            // 这里自己解析，v4 排前面逐个连（单地址 4s，最多试 2 个地址 = 最多 8s）。
+            InetAddress[] addrs;
+            try {
+                addrs = InetAddress.getAllByName(host);
+            } catch (Exception e) {
+                throw new IOException("解析失败 " + host + "：" + e.getMessage());
+            }
+            java.util.List<InetAddress> ordered = new java.util.ArrayList<>();
+            for (InetAddress a : addrs) {
+                if (a instanceof java.net.Inet4Address) {
+                    ordered.add(a);
+                }
+            }
+            for (InetAddress a : addrs) {
+                if (!(a instanceof java.net.Inet4Address)) {
+                    ordered.add(a);
+                }
+            }
+            String lastType = "?";
+            String lastAddr = "?";
+            Exception lastErr = null;
+            Socket chosen = null;
+            int attempts = 0;
+            for (InetAddress a : ordered) {
+                if (attempts >= 2) {
+                    break; // 最多试 2 个地址，总超时不超过 8s
+                }
+                attempts++;
+                boolean v4 = a instanceof java.net.Inet4Address;
+                long at0 = System.nanoTime();
+                Socket s = new Socket();
+                try {
+                    s.setTcpNoDelay(true);
+                    s.connect(new InetSocketAddress(a, port), 4000);
+                    chosen = s;
+                    Log.i(TAG, "上游 " + host + ":" + port + " 走 "
+                            + (v4 ? "v4" : "v6") + " " + a.getHostAddress());
+                    AppTrace.add("proxy", host + ":" + port + " " + (v4 ? "v4" : "v6")
+                            + " ok " + AppTrace.msSince(at0) + "ms");
+                    break;
+                } catch (Exception e) {
+                    lastErr = e;
+                    lastType = v4 ? "v4" : "v6";
+                    lastAddr = a.getHostAddress();
+                    AppTrace.add("proxy", host + ":" + port + " " + (v4 ? "v4" : "v6")
+                            + " fail " + e.getClass().getSimpleName()
+                            + " " + AppTrace.msSince(at0) + "ms");
+                    try {
+                        s.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+            if (chosen == null) {
+                throw new IOException("连接上游失败 " + host + ":" + port
+                        + "（最后尝试 " + lastType + " " + lastAddr + "："
+                        + (lastErr == null ? "无可用地址" : lastErr) + "）");
+            }
+            up = chosen;
             up.setSoTimeout(180000);
 
             if (connect) {
