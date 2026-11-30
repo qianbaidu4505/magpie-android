@@ -932,7 +932,7 @@ public class NativeHome extends Activity {
                         "布局/字体大小"},
                 {"重启网关", "悬浮球保活", "查看日志", "复制网关地址", "省电策略实验室",
                         "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）",
-                        "签到状态检查"},
+                        "签到状态检查", "设备兼容性"},
                 {"导入本地插件", "粘贴 Marvis 登录回调", "文件管理器", "存储分析"},
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
                 {"复制网页登录链接", "用浏览器打开", "设置", "关于"},
@@ -951,7 +951,8 @@ public class NativeHome extends Activity {
                         "给 Antigravity 供应商装 CLI（下载约65MB，约 200MB 磁盘占用）；装好后去供应商页点重试登录",
                         "把当前的 k 锁住，之后不会自动变化（清除 App 数据除外）；用于固定网页访问链接",
                         "开启后，最近任务里看不到 magpie，防手滑划掉；想回 App 从桌面图标进",
-                        "看今天谁还没签，一点补签"},
+                        "看今天谁还没签，一点补签",
+                        "看本机能不能跑插件运行时，不能的话给出原因"},
                 {"从手机存储选文件夹，拷进沙箱并交给 magpie",
                         "浏览器里登录完，把地址栏整条 URL 贴进来",
                         "浏览、导入、删除、复制 magpie HOME 目录里的文件",
@@ -971,7 +972,8 @@ public class NativeHome extends Activity {
                 // 网关：重启 / 悬浮球 / 日志 / 复制地址 / 省电实验室 / 安装 Antigravity CLI / 固定K
                 {R.drawable.ic_rotate_cw, R.drawable.ic_aperture,
                         R.drawable.ic_file_text, R.drawable.ic_copy, R.drawable.ic_flask_conical,
-                        R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture, R.drawable.ic_check},
+                        R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture, R.drawable.ic_check,
+                        R.drawable.ic_battery},
                 // 插件：导入 / 粘贴回调 / 文件管理器 / 缓存清理
                 {R.drawable.ic_folder, R.drawable.ic_link, R.drawable.ic_folder_open,
                         R.drawable.ic_trash_2},
@@ -1194,6 +1196,9 @@ public class NativeHome extends Activity {
                         break;
                     case 8:
                         CheckinPanel.show(this);
+                        break;
+                    case 9:
+                        DeviceCompatSheet.show(this, ui);
                         break;
                     default:
                         PowerLab.show(this, ui);

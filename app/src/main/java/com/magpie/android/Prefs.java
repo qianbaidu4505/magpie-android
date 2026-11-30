@@ -498,6 +498,25 @@ public final class Prefs {
         sp(ctx).edit().putBoolean("monet", on).apply();
     }
 
+    /** 用户手动指定的兼容 bun 路径（Android 11 及以下用）。 */
+    public static String bunCompatPath(Context ctx) {
+        String v = sp(ctx).getString("bunCompatPath", "");
+        return v == null ? "" : v;
+    }
+
+    public static void setBunCompatPath(Context ctx, String path) {
+        sp(ctx).edit().putString("bunCompatPath", path == null ? "" : path).apply();
+    }
+
+    /** 时区自愈是否已执行过（写过就不再碰）。 */
+    public static boolean tzFixed(Context ctx) {
+        return sp(ctx).getBoolean("tzFixed", false);
+    }
+
+    public static void setTzFixed(Context ctx, boolean v) {
+        sp(ctx).edit().putBoolean("tzFixed", v).apply();
+    }
+
     // ---- 顶栏元素开关（位掩码）----
     /** 1=网关地址 2=插件 4=局域网 8=控制后台 16=精简网关(地址显示「网关」)。默认 7=地址+插件+局域网 */
     public static final int TOP_ADDR = 1, TOP_PLUGIN = 2, TOP_LAN = 4,

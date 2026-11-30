@@ -24,7 +24,7 @@ import java.util.Map;
  * top agents 分流摘要），下半是「按请求」列表。数据来自：
  * <ul>
  *   <li>{@code GET /api/masking/summary?days=} —— 汇总</li>
- *   <li>{@code GET /api/masking/records?limit=40} —— 请求列表</li>
+ *   <li>{@code GET /api/masking/records?limit=20} —— 请求列表</li>
  *   <li>{@code GET /api/state?last=1} —— 脱敏开关状态</li>
  *   <li>{@code GET /api/masking/sent?key=} —— 单条详情（厂商看到的样子）</li>
  * </ul>
@@ -165,7 +165,7 @@ final class NativePageMasking extends NativePage {
             mHasCache = true;
             if (!painted) {
                 final JSONObject cSumJson = cSum.json();
-                MagpieApi.Result cRec = MagpieApi.cached(host, recordsQuery(40));
+                MagpieApi.Result cRec = MagpieApi.cached(host, recordsQuery(20));
                 final JSONObject cRecJson = cRec != null ? cRec.json() : null;
                 final JSONArray cRecs = cRecJson == null ? null
                         : NativeData.arr(cRecJson, "records");
@@ -202,7 +202,7 @@ final class NativePageMasking extends NativePage {
         MagpieApi.Result sum = MagpieApi.get(host,
                     "/api/masking/summary?days=" + days, 6000, maskingHasCache ? 9000 : 15000);
             MagpieApi.Result recs = MagpieApi.get(host,
-                    recordsQuery(40), 6000, maskingHasCache ? 9000 : 15000);
+                    recordsQuery(20), 6000, maskingHasCache ? 9000 : 15000);
             // 真实配对（agent → 模型）从记录里聚合，summary 只给两列独立排行
             MagpieApi.Result pairSrc = MagpieApi.get(host,
                     "/api/masking/records?limit=200", 6000, maskingHasCache ? 9000 : 20000);
@@ -893,7 +893,7 @@ final class NativePageMasking extends NativePage {
         bar.setLayoutParams(lp);
 
         // 第一行：按请求 / 按值 + 类型筛选胶囊（全部/机密/规则/本地模型/拦截）。
-        // 放进 HorizontalScrollView：胶囊多时能滑出来，不被右边「最近 40 条」遮挡。
+        // 放进 HorizontalScrollView：胶囊多时能滑出来，不被右边「最近 20 条」遮挡。
         android.widget.HorizontalScrollView hs1 = new android.widget.HorizontalScrollView(ui.ctx);
         hs1.setHorizontalScrollBarEnabled(false);
         hs1.setFillViewport(true);
@@ -1221,7 +1221,7 @@ final class NativePageMasking extends NativePage {
         LinearLayout head = ui.row();
         head.addView(ui.text(mode.equals("val") ? "按值" : "按请求", 15,
                 M3.ON_SURFACE, true), ui.weight(1));
-        head.addView(ui.text("最近 40 条", 11, M3.ON_SURFACE_VARIANT, false));
+        head.addView(ui.text("最近 20 条", 11, M3.ON_SURFACE_VARIANT, false));
         card.addView(head);
 
         // 筛选栏：按请求/按值 + 类型筛选 + 智能体/提供方下拉

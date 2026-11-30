@@ -1108,6 +1108,17 @@ public final class DiagServer {
                 }
             }
             o.put("procs", arr);
+            try {
+                JSONObject bc = new JSONObject();
+                int sdk = android.os.Build.VERSION.SDK_INT;
+                bc.put("sdk", sdk);
+                // Android 12(API 31) 起 seccomp 才放行 close_range(436)，bun 才能跑
+                bc.put("pluginRuntimeOk", sdk >= 31);
+                bc.put("reason", sdk >= 31 ? "" :
+                        "Android " + sdk + " 内核无 close_range(436)，bun 启动即 SIGSYS");
+                o.put("deviceCompat", bc);
+            } catch (Throwable ignored) {
+            }
         } catch (Throwable t) {
             try {
                 o.put("error", String.valueOf(t));

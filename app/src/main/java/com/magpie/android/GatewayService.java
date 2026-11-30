@@ -283,6 +283,7 @@ public class GatewayService extends Service {
                 }
                 postState(this, ST_RUNNING);
                 appendLog("网关已在运行，跳过重复启动");
+                TimezoneFix.ensureAsync(this);
                 return;
             }
             patchPlugins(this);
@@ -509,6 +510,7 @@ public class GatewayService extends Service {
                 }
                 retries.set(0);
                 notifyReady(ctx);
+                TimezoneFix.ensureAsync(ctx);
                 break;
             }
             sleep(300);
